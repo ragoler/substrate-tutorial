@@ -177,7 +177,7 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
         clone_substrate_step(),
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
         Step(
-            "Create the GKE cluster, storage, and permissions (about 10 minutes)",
+            "Create the GKE cluster, storage, and permissions (about six minutes)",
             ["go", "-C", str(GKE_TOOLS_DIR / "tools" / "setup-gcp"), "run", ".", "bootstrap"],
             env=env,
         ),

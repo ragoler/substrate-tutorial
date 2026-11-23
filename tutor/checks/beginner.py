@@ -63,9 +63,11 @@ def _seen(status: int, body: object, agent: LocalAgent | None = None) -> str:
     else:
         text = f"Got status {status} with body {json.dumps(body)[:300]}."
     if agent and status in (0, 500):
-        output = agent.output().strip()
-        if output:
-            text += f"\nThe agent printed:\n{output[-800:]}"
+        lines = agent.output().strip().splitlines()
+        if lines:
+            # A traceback ends with the error itself, so the last lines say the most.
+            tail = "\n".join(lines[-6:]).replace(f"{config.WORKSPACE_DIR}/", "")
+            text += f"\nThe agent printed, at the end:\n{tail}"
     return text
 
 

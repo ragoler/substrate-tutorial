@@ -127,6 +127,7 @@ const editor = CodeMirror($("editor-host"), {
 });
 const documents = new Map(); // file name -> CodeMirror.Doc
 let saveTimer = null;
+let saveName = null; // the file the pending timer will save
 let pendingSave = null;
 
 function modeFor(name) {
@@ -156,10 +157,10 @@ function scheduleSave() {
   if (!state.openFile) return;
   $("save-status").textContent = "Saving...";
   clearTimeout(saveTimer);
-  const name = state.openFile;
+  saveName = state.openFile;
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    pendingSave = save(name);
+    pendingSave = save(saveName);
   }, 400);
 }
 
@@ -179,7 +180,8 @@ async function flushSave() {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
-    if (state.openFile) pendingSave = save(state.openFile);
+    // Save the file the edit was made in, even if another file or step is being opened now.
+    pendingSave = save(saveName);
   }
   if (pendingSave) await pendingSave;
   pendingSave = null;
@@ -279,6 +281,16 @@ function renderResults(results, passed) {
 }
 
 async function loadStep(id) {
+  // No typing while the step's files are swapped, so no edit can fall between two files.
+  editor.setOption("readOnly", true);
+  try {
+    await loadStepContent(id);
+  } finally {
+    editor.setOption("readOnly", false);
+  }
+}
+
+async function loadStepContent(id) {
   await flushSave();
   const step = await api(`/api/steps/${id}`);
   state.step = step;
@@ -302,6 +314,7 @@ async function loadStep(id) {
   tutorNotice(state.tutor.available
     ? "Press Check my work and I will look at what you did. You can also ask me anything about this step."
     : state.tutor.reason);
+  await flushSave();
   for (const name of step.files) documents.delete(name);
   document.querySelector(".work-pane").classList.toggle("no-files", step.files.length === 0);
   if (step.files.length) {
@@ -370,7 +383,8 @@ async function runCommand(text) {
   }
   try {
     await readEvents(response, (event) => {
-      if (event.type === "start" && !event.job.background) setRunning(event.job);
+      // Also for a background command: the input waits until its first lines are shown.
+      if (event.type === "start") setRunning(event.job);
       else if (event.type === "out") consoleWrite(event.data);
       else if (event.type === "exit" && event.code !== 0) consoleWrite(`(exit code ${event.code})\n`, "err");
       else if (event.type === "background") {

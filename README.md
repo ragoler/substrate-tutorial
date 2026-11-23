@@ -56,7 +56,7 @@ help you get a cluster:
 | Choice | What happens | Cost |
 |---|---|---|
 | On this machine | Creates a [kind](https://kind.sigs.k8s.io/) cluster inside Docker and installs Substrate from its release images. About five minutes. | Free |
-| A new GKE cluster | Creates a cluster, storage, and an image repository in your Google Cloud project, and installs Substrate. About 20 minutes. Also needs `gcloud` and `gke-gcloud-auth-plugin`. | Billed to you until you delete it |
+| A new GKE cluster | Creates a cluster, storage, and an image repository in your Google Cloud project, and installs Substrate. About ten minutes. Also needs `gcloud` and `gke-gcloud-auth-plugin`. | Billed to you until you delete it |
 | A cluster I already have | Uses one of your kubectl contexts. The cluster must already run Substrate. | Yours |
 
 The tutorial keeps its own kubeconfig. It never changes yours.
@@ -126,11 +126,11 @@ To start the course over on the same cluster, delete `workspace/` and
 ## Status
 
 The beginner chapter is complete. It is written and tested against Substrate
-v1.0.1 on a local kind cluster, with Gemini reached through Vertex AI, for
-both the tutor and the agent.
+v1.0.1, on a local kind cluster and on a GKE cluster that the tutorial
+created. Gemini was reached through Vertex AI, for both the tutor and the
+agent.
 
-Not verified yet: creating a GKE cluster from the page, and the Gemini API
-key path with a real key.
+Not verified yet: the Gemini API key path with a real key.
 
 ## Working on the tutorial
 

@@ -362,6 +362,8 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
                 raise HTTPException(400, problem)
         try:
             command = await asyncio.to_thread(parse, body.command)
+            if command.background and any(job.command.display == command.display for job in jobs.running_background()):
+                raise ValueError("That is already running. Stop it with its stop button above the console, then start it again.")
             job = await jobs.start(command)
         except ValueError as err:
             raise HTTPException(400, str(err)) from None
@@ -429,33 +431,46 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
             cluster=views,
         )
 
-    async def ask_tutor(step: lessons.Step, request_text: str, remember_as: str | None) -> dict:
+    async def ask_tutor(step: lessons.Step, request_text: str, remember_as: str) -> dict:
+        """Asks the tutor model, and keeps a short record of the exchange for follow-up questions."""
         settings = Settings.load()
         provider = ai.provider_for(settings)
         if not provider:
             raise HTTPException(409, ai.status(settings)["reason"])
         context = await tutor_context(step, settings)
         history = conversations.setdefault(step.id, [])
-        messages = [Message("user", context), *history[-8:], Message("user", request_text)]
+        # Earlier turns first, then the current state and the request together, so that an old
+        # answer is never the last thing the model reads before it replies.
+        messages = [*history[-8:], Message("user", f"{context}\n\n{request_text}")]
         try:
             text = await provider.generate(prompts.SYSTEM + "\n" + prompts.REFERENCE, _merge(messages))
         except TutorError as err:
             raise HTTPException(502, str(err)) from None
-        if remember_as:
-            history.append(Message("user", remember_as))
+        history.append(Message("user", remember_as))
         history.append(Message("tutor", text))
         return {"html": lessons.render_markdown(text)}
 
+    def check_summary(step: lessons.Step) -> str:
+        """One line about the latest check, kept in the conversation in place of the full evidence."""
+        results = last_results.get(step.id) or []
+        failed = [r["label"] for r in results if not r["ok"]]
+        if not results:
+            return "I asked for feedback before running the checks."
+        if not failed:
+            return f"I pressed Check my work. All {len(results)} checks passed."
+        return f"I pressed Check my work. {len(failed)} of {len(results)} checks failed. The first failure: {failed[0]}"
+
     @app.post("/api/tutor/feedback")
     async def tutor_feedback(body: StepRequest):
-        return await ask_tutor(step_or_404(body.step), prompts.FEEDBACK_TASK, None)
+        step = step_or_404(body.step)
+        return await ask_tutor(step, prompts.FEEDBACK_TASK, check_summary(step))
 
     @app.post("/api/tutor/ask")
     async def tutor_ask(body: AskRequest):
         question = body.question.strip()
         if not question:
             raise HTTPException(400, "Ask a question first.")
-        return await ask_tutor(step_or_404(body.step), question[:4000], question[:4000])
+        return await ask_tutor(step_or_404(body.step), f"The learner asks: {question[:4000]}", question[:4000])
 
     # Setup ----------------------------------------------------------------------
 

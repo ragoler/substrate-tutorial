@@ -187,7 +187,8 @@ def _clip(text: str, limit: int) -> str:
 
 
 FEEDBACK_TASK = """\
-The learner just pressed "Check my work". If any check failed, explain the first \
-failing check and what to try next. If every check passed, say so in one sentence and \
-add one short insight that links what they just did to how Substrate works. Do not \
-repeat the lesson."""
+The learner just pressed "Check my work". The check_results above are the result of \
+that press and replace anything said earlier in this conversation. If any line there \
+starts with FAIL, explain the first failing check and what to try next. Only if every \
+line starts with PASS, say so in one sentence and add one short insight that links what \
+they just did to how Substrate works. Do not repeat the lesson."""

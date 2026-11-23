@@ -181,11 +181,24 @@ def test_tutor_sees_the_evidence_and_its_answer_is_escaped(client, monkeypatch):
     context = messages[0].text
     assert "my marker 12345" in context and "FAIL:" in context and 'title="Write the agent"' in context
     assert "super-secret-key" not in context and "<redacted>" in context
-    # A follow-up question carries the earlier answer along.
+    assert "Check my work" in context and context.index("FAIL:") < context.index("pressed")
+    # A follow-up question carries the earlier exchange along, and the fresh evidence comes last.
     client.post("/api/tutor/ask", json={"step": "02-write-the-agent", "question": "Which method?"})
     _, messages = provider.calls[1]
     assert [m.role for m in messages] == ["user", "tutor", "user"]
-    assert messages[-1].text == "Which method?"
+    assert "checks failed" in messages[0].text and "my marker" not in messages[0].text
+    assert messages[1].text.startswith("Look at")
+    assert "my marker 12345" in messages[2].text and messages[2].text.rstrip().endswith("The learner asks: Which method?")
+
+
+def test_a_second_copy_of_a_background_command_is_refused(client):
+    workspace.write("agent.py", "import time\ntime.sleep(60)\n")
+    client.post("/api/run", json={"command": "python3 agent.py"})
+    again = client.post("/api/run", json={"command": "python3 agent.py"})
+    assert again.status_code == 400 and "already running" in again.json()["detail"]
+    job = client.get("/api/jobs").json()["jobs"][0]
+    client.delete(f"/api/jobs/{job['id']}")
+    assert client.post("/api/run", json={"command": "python3 agent.py"}).status_code == 200
 
 
 def test_tutor_without_a_model_says_how_to_turn_it_on(client):

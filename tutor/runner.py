@@ -1,0 +1,309 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Runs the commands the learner types in the console.
+
+The console is not a shell. Each line is one command from a short allowlist,
+started without a shell, in the workspace directory. Long-running commands,
+such as the actor proxy, become background jobs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import itertools
+import os
+import shlex
+import signal
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from . import config, workspace
+from .environment import command_env, redact
+
+_OPERATOR_CHARS = set("();<>|&")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+_DOCKER_SUBCOMMANDS = {"build", "push", "inspect", "images", "tag"}
+_CURL_FORBIDDEN = {"-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-K", "--config", "-x", "--proxy", "--unix-socket"}
+_MAX_OUTPUT_CHARS = 400_000
+_FOREGROUND_TIMEOUT_SECONDS = 20 * 60
+
+
+class CommandError(ValueError):
+    """A command the console refuses. The message is shown to the learner."""
+
+
+@dataclass
+class Command:
+    display: str
+    argv: list[str]
+    background: bool = False
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def split(text: str) -> list[str]:
+    """Splits a console line into arguments, refusing shell syntax."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError as err:
+        raise CommandError(f"Could not read that command: {err}.") from err
+    for token in tokens:
+        if token and set(token) <= _OPERATOR_CHARS:
+            raise CommandError(
+                "The console runs one command at a time. Pipes, redirection, and && are not available."
+            )
+    return tokens
+
+
+def parse(text: str) -> Command:
+    """Validates a console line and returns the command to run."""
+    display = text.strip()
+    argv = split(display)
+    if not argv:
+        raise CommandError("Type a command first.")
+    for arg in argv:
+        if arg.startswith("$") and len(arg) > 1:
+            raise CommandError(f"The console does not expand variables such as {arg}. Type the value itself.")
+    program = argv[0]
+    if program == "kubectl":
+        return _kubectl(display, argv)
+    if program == "docker":
+        return _docker(display, argv)
+    if program == "curl":
+        return _curl(display, argv)
+    if program in ("python", "python3"):
+        return _python(display, argv)
+    if program in ("ls", "cat"):
+        return _read_only(display, argv)
+    raise CommandError(
+        f"{program} is not available here. The console runs kubectl, docker, curl, python3 agent.py, ls, and cat."
+    )
+
+
+def _kubectl(display: str, argv: list[str]) -> Command:
+    args = argv[1:]
+    if args[:1] == ["edit"] or "-it" in args or "--tty" in args or "-i" in args:
+        raise CommandError("That needs an interactive terminal. Change the file in the editor and apply it instead.")
+    background = args[:3] == ["ate", "proxy", "actor"]
+    if "-w" in args or "--watch" in args:
+        background = True
+    if "logs" in args and ("-f" in args or "--follow" in args):
+        background = True
+    return Command(display, argv, background)
+
+
+def _docker(display: str, argv: list[str]) -> Command:
+    if len(argv) < 2 or argv[1] not in _DOCKER_SUBCOMMANDS:
+        allowed = ", ".join(sorted(_DOCKER_SUBCOMMANDS))
+        raise CommandError(f"Only these docker commands are available here: {allowed}.")
+    return Command(display, argv)
+
+
+def _curl(display: str, argv: list[str]) -> Command:
+    urls = []
+    for arg in argv[1:]:
+        if arg in _CURL_FORBIDDEN or arg.startswith("--output=") or arg.startswith("--proxy="):
+            raise CommandError(f"curl {arg} is not available here.")
+        candidate = arg if "://" in arg else f"http://{arg}"
+        host = urlsplit(candidate).hostname or ""
+        if "://" in arg or host in _LOCAL_HOSTS:
+            if host not in _LOCAL_HOSTS:
+                raise CommandError("curl can only reach localhost here, where your agent and the actor proxy listen.")
+            urls.append(arg)
+    if not urls:
+        raise CommandError("Give curl a localhost URL, for example http://localhost:8000/.")
+    # A short connect timeout keeps a typo from hanging the console.
+    return Command(display, ["curl", "--silent", "--show-error", "--max-time", "120", *argv[1:]])
+
+
+def _python(display: str, argv: list[str]) -> Command:
+    if argv[1:] != ["agent.py"]:
+        raise CommandError("Only python3 agent.py is available here. It runs your agent on this machine.")
+    env = {"PORT": str(config.LOCAL_AGENT_PORT)}
+    key = config.gemini_api_key()
+    if key:
+        env["GEMINI_API_KEY"] = key
+    return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env)
+
+
+def _read_only(display: str, argv: list[str]) -> Command:
+    for arg in argv[1:]:
+        if arg.startswith("-"):
+            continue
+        workspace.path_for(arg)  # raises for anything outside the workspace
+    return Command(display, argv)
+
+
+class Job:
+    """One running or finished command and its output."""
+
+    _ids = itertools.count(1)
+
+    def __init__(self, command: Command):
+        self.id = str(next(Job._ids))
+        self.command = command
+        self.started = time.time()
+        self.ended: float | None = None
+        self.exit_code: int | None = None
+        self._chunks: list[str] = []
+        self._dropped = 0
+        self._size = 0
+        self._changed = asyncio.Condition()
+        self._process: asyncio.subprocess.Process | None = None
+        self._pump_task: asyncio.Task | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.exit_code is None
+
+    @property
+    def output(self) -> str:
+        return "".join(self._chunks)
+
+    def summary(self) -> dict:
+        return {
+            "id": self.id,
+            "command": self.command.display,
+            "background": self.command.background,
+            "running": self.running,
+            "exit_code": self.exit_code,
+            "started": self.started,
+        }
+
+    async def start(self, cwd: str) -> None:
+        self._process = await asyncio.create_subprocess_exec(
+            *self.command.argv,
+            cwd=cwd,
+            env=command_env(self.command.env),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+        self._pump_task = asyncio.create_task(self._pump())
+
+    async def _append(self, text: str) -> None:
+        async with self._changed:
+            self._chunks.append(text)
+            self._size += len(text)
+            while self._size > _MAX_OUTPUT_CHARS and len(self._chunks) > 1:
+                self._size -= len(self._chunks.pop(0))
+                self._dropped += 1
+            self._changed.notify_all()
+
+    async def _pump(self) -> None:
+        assert self._process and self._process.stdout
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            data = await self._process.stdout.read(4096)
+            if not data:
+                break
+            await self._append(redact(decoder.decode(data)))
+        code = await self._process.wait()
+        async with self._changed:
+            self.exit_code = code
+            self.ended = time.time()
+            self._changed.notify_all()
+
+    async def stream(self):
+        """Yields ("out", text) as output arrives, then ("exit", code)."""
+        position = 0
+        while True:
+            async with self._changed:
+                while position >= self._dropped + len(self._chunks) and self.running:
+                    await self._changed.wait()
+                new = self._chunks[max(position - self._dropped, 0) :]
+                position = self._dropped + len(self._chunks)
+                finished = not self.running
+            for text in new:
+                yield "out", text
+            if finished:
+                yield "exit", self.exit_code
+                return
+
+    async def wait(self, timeout: float) -> bool:
+        """Waits for the command to finish. Returns False on timeout."""
+        async with self._changed:
+            try:
+                await asyncio.wait_for(self._changed.wait_for(lambda: not self.running), timeout)
+            except asyncio.TimeoutError:
+                return False
+        return True
+
+    async def stop(self) -> None:
+        if not self._process or not self.running:
+            return
+        for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 3.0)):
+            try:
+                os.killpg(self._process.pid, sig)
+            except ProcessLookupError:
+                break
+            if await self.wait(grace):
+                break
+
+
+class JobManager:
+    """Starts commands and remembers the recent ones."""
+
+    def __init__(self) -> None:
+        self._jobs: deque[Job] = deque(maxlen=60)
+
+    def get(self, job_id: str) -> Job | None:
+        return next((job for job in self._jobs if job.id == job_id), None)
+
+    def all(self) -> list[Job]:
+        return list(self._jobs)
+
+    def running_background(self) -> list[Job]:
+        return [job for job in self._jobs if job.running and job.command.background]
+
+    async def start(self, command: Command) -> Job:
+        config.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        job = Job(command)
+        try:
+            await job.start(str(config.WORKSPACE_DIR))
+        except FileNotFoundError as err:
+            raise CommandError(f"{command.argv[0]} is not installed or not on your PATH.") from err
+        self._jobs.append(job)
+        if not command.background:
+            asyncio.create_task(self._enforce_timeout(job))
+        return job
+
+    async def _enforce_timeout(self, job: Job) -> None:
+        if not await job.wait(_FOREGROUND_TIMEOUT_SECONDS):
+            await job.stop()
+
+    async def stop_all(self) -> None:
+        await asyncio.gather(*(job.stop() for job in self._jobs if job.running))
+
+    def recent(self, count: int = 8, output_chars: int = 3000) -> list[dict]:
+        """The latest commands and the tail of their output, for the tutor and checks."""
+        recent = []
+        for job in list(self._jobs)[-count:]:
+            recent.append(
+                {
+                    "command": job.command.display,
+                    "running": job.running,
+                    "exit_code": job.exit_code,
+                    "output": job.output[-output_chars:],
+                }
+            )
+        return recent

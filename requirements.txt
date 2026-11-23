@@ -1,0 +1,8 @@
+# Runtime dependencies of the tutorial runner. Install into a virtual
+# environment; start.sh does this for you.
+fastapi==0.163.1
+uvicorn==0.54.0
+PyYAML==6.0.3
+markdown-it-py==4.3.0
+google-genai==3.6.1
+httpx==0.28.1

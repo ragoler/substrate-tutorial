@@ -1,0 +1,168 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Paths, pinned versions, the names the lessons use, and saved settings."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LESSONS_DIR = REPO_ROOT / "lessons"
+STATIC_DIR = Path(__file__).parent / "static"
+
+# Everything the tutorial writes lives in these two directories.
+STATE_DIR = Path(os.environ.get("TUTORIAL_STATE_DIR", REPO_ROOT / ".tutorial"))
+WORKSPACE_DIR = Path(os.environ.get("TUTORIAL_WORKSPACE_DIR", REPO_ROOT / "workspace"))
+
+SUBSTRATE_DIR = STATE_DIR / "substrate"
+BIN_DIR = STATE_DIR / "bin"
+KUBECONFIG = STATE_DIR / "kubeconfig"
+SETTINGS_FILE = STATE_DIR / "settings.json"
+PROGRESS_FILE = STATE_DIR / "progress.json"
+# The learner's Gemini API key, kept out of settings.json so it is never sent
+# to the page or the tutor model.
+GEMINI_KEY_FILE = STATE_DIR / "gemini-api-key"
+
+# The Substrate release the lessons are written and tested against.
+SUBSTRATE_REPO = "https://github.com/agent-substrate/substrate.git"
+SUBSTRATE_VERSION = "v1.0.1"
+SUBSTRATE_IMAGE_REPO = "ghcr.io/agent-substrate/substrate"
+# The identity `kubectl ate proxy actor` presents to the ingress router.
+INGRESS_CLIENT_SPIFFE_ID = "spiffe://cluster.local/ns/ate-system/sa/atenet-client"
+
+KIND_CLUSTER_NAME = "substrate-tutorial"
+KIND_REGISTRY = "localhost:5001"
+
+# Model the tutor and the learner's agent use unless configured otherwise.
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+GEMINI_API_HOST = "generativelanguage.googleapis.com"
+
+# Names the lessons ask the learner to use. Checks look for exactly these.
+ATESPACE = "tutorial"
+WORKER_NAMESPACE = "tutorial-workers"
+SECRET_NAMESPACE = "tutorial-secrets"
+SECRET_NAME = "gemini-api"
+SECRET_KEY = "api-key"
+POOL_NAME = "chat-agents"
+POOL_LABEL_KEY = "workload"
+POOL_LABEL_VALUE = "chat-agent"
+IMAGE_NAME = "chat-agent"
+TEMPLATE_V1 = "chat-agent"
+TEMPLATE_V2 = "chat-agent-v2"
+TRUST_BUNDLE_DIR = "/run/ate/egress-trust-bundle"
+TRUST_BUNDLE_FILE = "trust-bundle.pem"
+# Port the learner's agent listens on when it runs on their own machine.
+LOCAL_AGENT_PORT = 8080
+
+
+@dataclass
+class Settings:
+    """Choices made during setup. Saved to SETTINGS_FILE."""
+
+    # "kind", "gke", or "existing" once a cluster is ready; empty before setup.
+    cluster: str = ""
+    # Registry the learner pushes images to, without a trailing slash.
+    registry: str = ""
+    # Platform images are built for, e.g. "linux/arm64".
+    platform: str = ""
+    # Worker image for the WorkerPool, pinned by digest.
+    worker_image: str = ""
+    # kubectl context to use; empty means the kubeconfig's current context.
+    kube_context: str = ""
+    # GKE details, used by setup and teardown.
+    gke_project: str = ""
+    gke_location: str = ""
+    gke_cluster: str = ""
+    # Tutor model: "gemini", "openai-compatible", or "none".
+    tutor_provider: str = "gemini"
+    tutor_model: str = DEFAULT_GEMINI_MODEL
+    # Base URL for the openai-compatible provider.
+    tutor_base_url: str = ""
+    # Use Vertex AI with Application Default Credentials instead of an API key.
+    tutor_vertex_project: str = ""
+    tutor_vertex_location: str = "global"
+
+    @classmethod
+    def load(cls) -> "Settings":
+        try:
+            raw = json.loads(SETTINGS_FILE.read_text())
+        except FileNotFoundError:
+            return cls()
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in raw.items() if k in known})
+
+    def save(self) -> None:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2) + "\n")
+
+
+def host_platform() -> str:
+    """Returns the container platform matching this machine's CPU."""
+    machine = platform.machine().lower()
+    arch = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(machine, machine)
+    return f"linux/{arch}"
+
+
+def gemini_api_key() -> str:
+    """Returns the saved Gemini API key, or the one in the environment."""
+    try:
+        key = GEMINI_KEY_FILE.read_text().strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    return os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+
+
+def save_gemini_api_key(key: str) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    GEMINI_KEY_FILE.touch(mode=0o600, exist_ok=True)
+    GEMINI_KEY_FILE.chmod(0o600)
+    # No trailing newline: the file is loaded into a Secret as it is, and the
+    # gateway sends the Secret's value as an HTTP header.
+    GEMINI_KEY_FILE.write_text(key.strip())
+
+
+def lesson_variables(settings: Settings) -> dict[str, str]:
+    """Values substituted for {{NAME}} in lesson text and starter files."""
+    registry = settings.registry or KIND_REGISTRY
+    return {
+        "REGISTRY": registry,
+        "PLATFORM": settings.platform or host_platform(),
+        "WORKER_IMAGE": settings.worker_image or f"{SUBSTRATE_IMAGE_REPO}/ateworker-gvisor:{SUBSTRATE_VERSION}",
+        "SUBSTRATE_VERSION": SUBSTRATE_VERSION,
+        "GEMINI_MODEL": DEFAULT_GEMINI_MODEL,
+        "GEMINI_API_HOST": GEMINI_API_HOST,
+        "ATESPACE": ATESPACE,
+        "WORKER_NAMESPACE": WORKER_NAMESPACE,
+        "SECRET_NAMESPACE": SECRET_NAMESPACE,
+        "SECRET_NAME": SECRET_NAME,
+        "SECRET_KEY": SECRET_KEY,
+        "POOL_NAME": POOL_NAME,
+        "POOL_LABEL_KEY": POOL_LABEL_KEY,
+        "POOL_LABEL_VALUE": POOL_LABEL_VALUE,
+        "IMAGE_NAME": IMAGE_NAME,
+        "TEMPLATE_V1": TEMPLATE_V1,
+        "TEMPLATE_V2": TEMPLATE_V2,
+        "TRUST_BUNDLE_DIR": TRUST_BUNDLE_DIR,
+        "TRUST_BUNDLE_FILE": TRUST_BUNDLE_FILE,
+        "LOCAL_AGENT_PORT": str(LOCAL_AGENT_PORT),
+        # Path of the saved key relative to the workspace, for --from-file.
+        "GEMINI_KEY_FILE": os.path.relpath(GEMINI_KEY_FILE, WORKSPACE_DIR),
+    }

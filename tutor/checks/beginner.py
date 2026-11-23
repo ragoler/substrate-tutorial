@@ -104,6 +104,16 @@ def _container(template: dict) -> dict:
     return containers[0]
 
 
+def _active_worker_matches(selector: dict) -> bool:
+    """True when some active worker carries every label the selector asks for."""
+    for worker in cluster.list_workers():
+        labels = worker.get("labels") or {}
+        active = (worker.get("status") or {}).get("state") == "WORKER_STATE_ACTIVE"
+        if active and all(labels.get(key) == value for key, value in selector.items()):
+            return True
+    return False
+
+
 def _expect_template_basics(results: Results, template: dict, name: str, image: str | None, tag: str) -> None:
     container = _container(template)
     results.expect(
@@ -128,11 +138,16 @@ def _expect_template_basics(results: Results, template: dict, name: str, image: 
     if status.get("errorMessage"):
         results.fail("The golden snapshot is built", f"Substrate reported: {status['errorMessage']}")
     else:
-        results.expect(
-            "The golden snapshot is built",
-            (status.get("goldenTag") or {}).get("name"),
-            "It is still building. Wait a few seconds and check again.",
-        )
+        built = (status.get("goldenTag") or {}).get("name")
+        detail = "It is still building. Wait a few seconds and check again."
+        if not built and not _active_worker_matches(selector):
+            # Substrate reports no error for this: the build simply waits for a worker.
+            detail = (
+                "No active worker matches this template's workerSelector, so Substrate has nowhere to build the "
+                "snapshot. Compare the selector with your pool's labels, and look at the workers with: "
+                "kubectl ate get workers"
+            )
+        results.expect("The golden snapshot is built", built, detail)
 
 
 # Part 1: basics ---------------------------------------------------------------

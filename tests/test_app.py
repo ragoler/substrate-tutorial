@@ -150,6 +150,8 @@ def test_settings_save_the_key_privately(client):
     assert config.GEMINI_KEY_FILE.read_text() == "my-gemini-key"
     assert stat.S_IMODE(config.GEMINI_KEY_FILE.stat().st_mode) == 0o600
     assert client.post("/api/settings", json={"tutor_provider": "bogus"}).status_code == 400
+    forgotten = client.post("/api/settings", json={"forget_gemini_key": True}).json()
+    assert forgotten["model"]["has_gemini_key"] is False and not config.GEMINI_KEY_FILE.exists()
 
 
 class _FakeProvider:

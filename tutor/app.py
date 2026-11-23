@@ -74,6 +74,7 @@ class SettingsRequest(BaseModel):
     vertex_project: str | None = None
     vertex_location: str | None = None
     gemini_api_key: str | None = None
+    forget_gemini_key: bool = False
     tutor_provider: str | None = None
     tutor_model: str | None = None
     tutor_base_url: str | None = None
@@ -242,6 +243,8 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     @app.post("/api/settings")
     async def save_settings(body: SettingsRequest):
         settings = Settings.load()
+        if body.forget_gemini_key:
+            config.GEMINI_KEY_FILE.unlink(missing_ok=True)
         if body.gemini_api_key is not None and body.gemini_api_key.strip():
             config.save_gemini_api_key(body.gemini_api_key)
         if body.tutor_api_key is not None and body.tutor_api_key.strip():

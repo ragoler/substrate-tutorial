@@ -695,6 +695,7 @@ function openSettings() {
   $("set-gemini-key").value = "";
   $("set-tutor-key").value = "";
   $("set-gemini-status").textContent = model.has_gemini_key ? "A key is saved." : "No key saved yet.";
+  $("set-forget-key").hidden = !model.has_gemini_key;
   $("set-tutor-key-status").textContent = s.has_tutor_key ? "A key is saved." : "";
   $("set-provider").value = s.tutor_provider;
   $("set-model").value = s.tutor_model;
@@ -766,6 +767,11 @@ $("step-select").addEventListener("change", (event) => loadStep(event.target.val
 $("cluster-badge").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);
 $("settings-save").addEventListener("click", saveSettings);
+$("set-forget-key").addEventListener("click", async () => {
+  applyState(await api("/api/settings", { method: "POST", body: { forget_gemini_key: true } }));
+  $("set-gemini-status").textContent = "No key saved yet.";
+  $("set-forget-key").hidden = true;
+});
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
 $("set-provider").addEventListener("change", toggleSettingsFields);
 for (const radio of document.querySelectorAll("input[name='model-access']")) radio.addEventListener("change", toggleSettingsFields);

@@ -251,3 +251,44 @@ def test_leftover_background_commands_are_stopped_on_the_next_start(client):
     else:
         raise AssertionError("the leftover process is still running")
     assert runner.reap_orphans() == 0
+
+
+def test_curl_reaches_only_this_machine():
+    from tutor import runner
+
+    for accepted in (
+        "curl localhost:8000/history",
+        "curl -X POST localhost:8000/chat -d '{\"message\": \"hello\"}'",
+        "curl -i -H 'Content-Type: application/json' --data '{\"message\":\"http://example.com\"}' http://127.0.0.1:8080/chat",
+        "curl --request=POST --max-time 5 https://localhost:8002/chat",
+    ):
+        runner.parse(accepted)
+    for refused in (
+        "curl https://example.com",
+        "curl localhost:8000 localhost@evil.example",
+        "curl http://localhost@evil.example/",
+        "curl localhost.evil.example",
+        "curl http://127.0.0.1.evil.example/",
+        "curl -o out.txt localhost:8000",
+        "curl -oout.txt localhost:8000",
+        "curl -L localhost:8000",
+        "curl --url http://evil.example",
+        "curl --url=http://evil.example localhost:8000",
+        "curl -x http://evil.example localhost:8000",
+        "curl --resolve localhost:80:1.2.3.4 localhost",
+        "curl -d @agent.py localhost:8000",
+        "curl -w '%output{x}' localhost:8000",
+        "curl -K config localhost:8000",
+        "curl file:///etc/passwd",
+        "curl ftp://localhost/",
+        "curl -X",
+    ):
+        with pytest.raises(runner.CommandError):
+            runner.parse(refused)
+
+
+def test_pages_carry_security_headers(client):
+    response = client.get("/api/state")
+    assert "script-src 'self'" in response.headers["content-security-policy"]
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-frame-options"] == "DENY"

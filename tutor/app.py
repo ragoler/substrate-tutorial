@@ -36,6 +36,10 @@ from .setup import Step as SetupStep
 from .setup import gke, kind, run_steps
 
 SESSION_COOKIE = "tutor_session"
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
 _NOT_SIGNED_IN = """<!doctype html><title>Agent Substrate Tutorial</title>
 <body style="font-family: sans-serif; margin: 4rem">
 <h1>Agent Substrate Tutorial</h1>
@@ -120,7 +124,13 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
             supplied = request.cookies.get(SESSION_COOKIE, "")
             if not secrets.compare_digest(supplied, token):
                 return JSONResponse({"detail": "not signed in"}, status_code=401)
-        return await call_next(request)
+        response = await call_next(request)
+        # The page loads nothing from other sites and runs no inline script.
+        response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
 
     @app.get("/")
     async def index(request: Request, token: str = ""):

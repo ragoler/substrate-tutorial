@@ -42,7 +42,9 @@ from .environment import clean, command_env
 _OPERATOR_CHARS = set("();<>|&")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 _DOCKER_SUBCOMMANDS = {"build", "push", "inspect", "images", "tag"}
-_CURL_FORBIDDEN = {"-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-K", "--config", "-x", "--proxy", "--unix-socket"}
+_CURL_DATA_OPTIONS = {"-d", "--data", "--data-raw", "--json"}
+_CURL_VALUE_OPTIONS = _CURL_DATA_OPTIONS | {"-X", "--request", "-H", "--header", "-m", "--max-time"}
+_CURL_FLAGS = {"-i", "--include", "-s", "--silent", "-S", "--show-error", "-v", "--verbose", "-f", "--fail", "-I", "--head", "-G", "--get"}
 _MAX_OUTPUT_CHARS = 400_000
 _FOREGROUND_TIMEOUT_SECONDS = 20 * 60
 
@@ -119,20 +121,40 @@ def _docker(display: str, argv: list[str]) -> Command:
     return Command(display, argv)
 
 
+def _local_url(arg: str) -> bool:
+    """True for an http(s) URL on this machine, with or without the scheme."""
+    try:
+        parts = urlsplit(arg if "://" in arg else f"http://{arg}")
+        port = parts.port  # raises ValueError for a malformed port
+    except ValueError:
+        return False
+    del port
+    return parts.scheme in ("http", "https") and parts.hostname in _LOCAL_HOSTS and parts.username is None
+
+
 def _curl(display: str, argv: list[str]) -> Command:
-    urls = []
-    for arg in argv[1:]:
-        if arg in _CURL_FORBIDDEN or arg.startswith("--output=") or arg.startswith("--proxy="):
+    """Allows requests to this machine only, with a short list of options."""
+    urls = 0
+    args = iter(argv[1:])
+    for arg in args:
+        name, _, attached = arg.partition("=") if arg.startswith("--") else (arg, "", "")
+        if name in _CURL_VALUE_OPTIONS:
+            value = attached if attached else next(args, None)
+            if value is None:
+                raise CommandError(f"curl {name} needs a value.")
+            if name in _CURL_DATA_OPTIONS and value.startswith("@"):
+                raise CommandError("Sending a file with @ is not available here. Put the data in quotes instead.")
+        elif arg in _CURL_FLAGS:
+            continue
+        elif arg.startswith("-"):
             raise CommandError(f"curl {arg} is not available here.")
-        candidate = arg if "://" in arg else f"http://{arg}"
-        host = urlsplit(candidate).hostname or ""
-        if "://" in arg or host in _LOCAL_HOSTS:
-            if host not in _LOCAL_HOSTS:
-                raise CommandError("curl can only reach localhost here, where your agent and the actor proxy listen.")
-            urls.append(arg)
+        elif _local_url(arg):
+            urls += 1
+        else:
+            raise CommandError("curl can only reach localhost here, where your agent and the actor proxy listen.")
     if not urls:
         raise CommandError("Give curl a localhost URL, for example http://localhost:8000/.")
-    # A short connect timeout keeps a typo from hanging the console.
+    # A time limit keeps a request to a stopped proxy from hanging the console.
     return Command(display, ["curl", "--silent", "--show-error", "--max-time", "120", *argv[1:]])
 
 

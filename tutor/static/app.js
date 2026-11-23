@@ -282,8 +282,15 @@ async function loadStep(id) {
 
 const output = $("console-output");
 
+let consoleAtLineStart = true;
+
 function consoleWrite(text, className) {
+  if (!text) return;
   const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+  // Output such as a JSON reply may not end with a newline. Start notes and
+  // the next command on a line of their own.
+  if (className && !consoleAtLineStart) output.append("\n");
+  consoleAtLineStart = text.endsWith("\n");
   for (const line of text.split(/(?<=\n)/)) {
     const dim = line.startsWith("Warning: no --token-file");
     const span = element("span", dim ? "dim" : className || "", line);
@@ -308,6 +315,7 @@ async function runCommand(text) {
   output.scrollTop = output.scrollHeight;
   if (command === "clear") {
     output.replaceChildren();
+    consoleAtLineStart = true;
     return;
   }
   await flushSave();

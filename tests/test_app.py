@@ -213,6 +213,17 @@ def test_vertex_access_comes_from_settings_or_the_environment(client, monkeypatc
     assert access.url("m") == "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent"
 
 
+def test_secret_command_needs_a_credential_and_finds_a_key_from_the_environment(client, monkeypatch):
+    from tutor import modelaccess
+
+    command = f"kubectl create secret generic gemini -n tutorial-secrets --from-file=credential=../.tutorial/{config.GEMINI_KEY_FILE.name}"
+    refused = client.post("/api/run", json={"command": command})
+    assert refused.status_code == 400 and "Gemini API key" in refused.json()["detail"]
+    monkeypatch.setenv("GEMINI_API_KEY", "key-from-dot-env")
+    modelaccess.write_credential_file(modelaccess.resolve(config.Settings()))
+    assert config.GEMINI_KEY_FILE.read_text() == "key-from-dot-env"
+
+
 def test_env_file_wins_over_the_shell(tmp_path, monkeypatch):
     path = tmp_path / ".env"
     path.write_text("# a comment\nGOOGLE_CLOUD_PROJECT=from-file\nexport GOOGLE_CLOUD_LOCATION='us-east1'\nALREADY=file\n\nnot a setting\n")

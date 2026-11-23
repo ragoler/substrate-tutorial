@@ -593,7 +593,8 @@ function openSetup() {
   const dialog = $("setup-dialog");
   if (dialog.open) return;
   $("setup-log").hidden = true;
-  $("setup-status").textContent = state.cluster.mode ? `Current cluster: ${describeCluster()}`
+  $("setup-status").textContent = state.cluster.mode
+    ? `Current cluster: ${describeCluster()}. Setting up another one leaves it running.`
     : (state.cluster.gke_cluster ? `An unfinished GKE setup left cluster ${state.cluster.gke_cluster} behind.` : "");
   $("setup-delete").hidden = !canDeleteCluster();
   for (const [id, value] of [["gke-project", state.defaults.gke_project], ["gke-location", state.defaults.gke_zone], ["gke-cluster", state.defaults.gke_cluster]]) {

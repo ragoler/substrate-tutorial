@@ -141,9 +141,13 @@ def credential(access: ModelAccess) -> str:
 
 def write_credential_file(access: ModelAccess) -> None:
     """Makes the file a Secret is created from current. For Vertex that means a fresh token."""
-    if access.mode == API_KEY:
-        return  # the key file is written when the learner saves the key
-    config._write_private(config.VERTEX_TOKEN_FILE, credential(access))
+    if access.mode == VERTEX:
+        config._write_private(config.VERTEX_TOKEN_FILE, credential(access))
+        return
+    key = credential(access)  # raises when no key is saved or set
+    if _read(config.GEMINI_KEY_FILE) != key:
+        # The key came from the environment. Put it where the lesson's command reads it.
+        config.save_gemini_api_key(key)
 
 
 def secrets_to_redact() -> list[str]:

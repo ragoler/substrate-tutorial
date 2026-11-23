@@ -97,6 +97,8 @@ def steps() -> list[Step]:
             cwd=config.SUBSTRATE_DIR,
             env=env,
         ),
+        # The tutorial's kubeconfig may also name a cluster from an earlier setup.
+        Step("Point kubectl at the local cluster", ["kubectl", "config", "use-context", f"kind-{config.KIND_CLUSTER_NAME}"]),
         build_cli_step(),
         verify_step(),
         Step("Remember the cluster's settings", action=save),

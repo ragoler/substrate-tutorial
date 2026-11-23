@@ -50,7 +50,7 @@ KIND_CLUSTER_NAME = "substrate-tutorial"
 KIND_REGISTRY = "localhost:5001"
 
 # Model the tutor and the learner's agent use unless configured otherwise.
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_HOST = "generativelanguage.googleapis.com"
 
 # Names the lessons ask the learner to use. Checks look for exactly these.

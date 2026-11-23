@@ -1,0 +1,173 @@
+<!doctype html>
+<!--
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Substrate Tutorial</title>
+  <link rel="stylesheet" href="/static/vendor/codemirror/codemirror.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Agent Substrate <span>Tutorial</span></div>
+    <select id="step-select" class="step-select" aria-label="Go to step"></select>
+    <div class="progress" id="progress" aria-hidden="true"></div>
+    <div class="spacer"></div>
+    <button id="cluster-badge" class="badge" title="Cluster setup"></button>
+    <button id="settings-button" class="ghost">Settings</button>
+  </header>
+
+  <main class="layout">
+    <section class="lesson-pane">
+      <div class="lesson-head">
+        <div class="step-meta" id="step-meta"></div>
+        <h1 id="step-title"></h1>
+      </div>
+      <article class="lesson" id="lesson"></article>
+      <div class="check-area">
+        <div class="check-buttons">
+          <button id="check-button" class="primary">Check my work</button>
+          <button id="hint-button" class="ghost">Hint</button>
+          <button id="solution-button" class="ghost" hidden>Show a solution</button>
+          <div class="spacer"></div>
+          <button id="prev-button" class="ghost">Back</button>
+          <button id="next-button" class="ghost">Next</button>
+        </div>
+        <ul class="results" id="results"></ul>
+      </div>
+    </section>
+
+    <section class="work-pane">
+      <div class="editor-pane">
+        <div class="tabs" id="tabs"></div>
+        <div class="editor-host" id="editor-host"></div>
+        <div class="editor-empty" id="editor-empty" hidden>
+          <p>This step has no files to edit. Use the console below.</p>
+          <p id="other-files"></p>
+        </div>
+        <div class="editor-status">
+          <span id="save-status"></span>
+          <button id="reset-button" class="link" title="Put this step's files back to how the step begins">Reset this step's files</button>
+        </div>
+      </div>
+
+      <div class="bottom-pane">
+        <div class="console-pane">
+          <div class="pane-title">Console <span class="jobs" id="jobs"></span></div>
+          <pre class="console-output" id="console-output" aria-live="polite"></pre>
+          <form class="console-input" id="console-form" autocomplete="off">
+            <span class="prompt">$</span>
+            <input id="console-input" spellcheck="false" placeholder="Type a command, or click one in the lesson" aria-label="Console command">
+            <button id="console-stop" class="ghost small" type="button" hidden>Stop</button>
+          </form>
+        </div>
+        <div class="tutor-pane">
+          <div class="pane-title">Tutor <span class="tutor-model" id="tutor-model"></span></div>
+          <div class="tutor-messages" id="tutor-messages" aria-live="polite"></div>
+          <form class="tutor-input" id="tutor-form" autocomplete="off">
+            <input id="tutor-input" placeholder="Ask the tutor about this step" aria-label="Question for the tutor">
+            <button class="primary small" type="submit">Ask</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="setup-dialog" class="dialog">
+    <h2>Set up a cluster</h2>
+    <p class="dialog-intro">The course runs on a real cluster with Agent Substrate installed. Choose where.</p>
+    <div class="choices" id="setup-choices">
+      <label class="choice"><input type="radio" name="setup-mode" value="kind" checked>
+        <div><strong>On this machine</strong><span>A small cluster inside Docker. Free. Takes about five minutes.</span></div></label>
+      <label class="choice"><input type="radio" name="setup-mode" value="gke">
+        <div><strong>A new GKE cluster</strong><span>Created in your Google Cloud project. Billed to you. Takes about 20 minutes.</span></div></label>
+      <label class="choice"><input type="radio" name="setup-mode" value="existing">
+        <div><strong>A cluster I already have</strong><span>Any cluster that runs Substrate <span id="substrate-version"></span>, through one of your kubectl contexts.</span></div></label>
+    </div>
+    <div class="setup-fields" id="setup-fields-gke" hidden>
+      <label>Google Cloud project ID <input id="gke-project" placeholder="my-project-123"></label>
+      <label>Zone <input id="gke-location" placeholder="us-west1-c"></label>
+      <label>Cluster name <input id="gke-cluster" placeholder="substrate-tutorial"></label>
+      <p class="warning">This creates a GKE cluster with two c3-standard-4 nodes, storage buckets, and an image repository. They cost money until you delete them.</p>
+    </div>
+    <div class="setup-fields" id="setup-fields-existing" hidden>
+      <label>kubectl context <input id="existing-context" placeholder="my-cluster-context"></label>
+      <label>Image registry the cluster can pull from <input id="existing-registry" placeholder="us-docker.pkg.dev/my-project/my-repo"></label>
+      <label>Node platform <select id="existing-platform"><option>linux/amd64</option><option>linux/arm64</option></select></label>
+      <p class="warning">The cluster's ingress router must allow the client <code>spiffe://cluster.local/ns/ate-system/sa/atenet-client</code>, and it needs the Kubernetes Secrets credential provider.</p>
+    </div>
+    <ul class="preflight" id="preflight"></ul>
+    <pre class="setup-log" id="setup-log" hidden></pre>
+    <div class="dialog-buttons">
+      <span id="setup-status"></span>
+      <div class="spacer"></div>
+      <button id="setup-close" class="ghost">Close</button>
+      <button id="setup-start" class="primary">Set up</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="dialog">
+    <h2>Settings</h2>
+    <label>Gemini API key
+      <input id="set-gemini-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off">
+      <small id="set-gemini-status"></small>
+    </label>
+    <p class="dialog-intro">The key stays in a file on this machine. The tutor uses it, and so does your agent from the "A real model" step on. Create one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>
+    <h3>AI tutor</h3>
+    <label>Provider
+      <select id="set-provider">
+        <option value="gemini">Gemini</option>
+        <option value="openai-compatible">Another service (OpenAI-compatible API)</option>
+        <option value="none">Off: authored hints only</option>
+      </select>
+    </label>
+    <label>Model <input id="set-model" placeholder="model name"></label>
+    <div id="set-gemini-fields">
+      <label>Use Vertex AI with this Google Cloud project instead of the key <input id="set-vertex-project" placeholder="optional project ID"></label>
+      <label>Vertex AI location <input id="set-vertex-location" placeholder="global"></label>
+    </div>
+    <div id="set-openai-fields" hidden>
+      <label>Base URL <input id="set-base-url" placeholder="http://localhost:11434/v1"></label>
+      <label>API key <input id="set-tutor-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off"><small id="set-tutor-key-status"></small></label>
+    </div>
+    <div class="dialog-buttons">
+      <span id="settings-status"></span>
+      <div class="spacer"></div>
+      <button id="settings-close" class="ghost">Close</button>
+      <button id="settings-save" class="primary">Save</button>
+    </div>
+  </dialog>
+
+  <dialog id="solution-dialog" class="dialog wide">
+    <h2>A solution</h2>
+    <p class="dialog-intro">One way to do this step. Reading it is fine. Typing it yourself teaches more than copying it.</p>
+    <div id="solution-body"></div>
+    <div class="dialog-buttons">
+      <div class="spacer"></div>
+      <button id="solution-close" class="ghost">Close</button>
+    </div>
+  </dialog>
+
+  <script src="/static/vendor/codemirror/codemirror.min.js"></script>
+  <script src="/static/vendor/codemirror/simple.min.js"></script>
+  <script src="/static/vendor/codemirror/python.min.js"></script>
+  <script src="/static/vendor/codemirror/yaml.min.js"></script>
+  <script src="/static/vendor/codemirror/dockerfile.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

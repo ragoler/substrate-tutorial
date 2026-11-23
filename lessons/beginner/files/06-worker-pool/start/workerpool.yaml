@@ -1,0 +1,49 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Capacity for your agents: a namespace and a pool of workers in it.
+# Both are ordinary Kubernetes objects, created with kubectl apply.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{WORKER_NAMESPACE}}
+
+---
+
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: {{POOL_NAME}}
+  namespace: {{WORKER_NAMESPACE}}
+  labels:
+    # TODO: give the pool the label your template will look for.
+spec:
+  # TODO: how many worker pods to keep running.
+  replicas:
+  # The worker program, for the gVisor sandbox. It ships with Substrate.
+  workerImage: {{WORKER_IMAGE}}
+  sandboxClasses:
+  - name: gvisor
+  template:
+    resources:
+      # A worker's limits are the budget its actors share.
+      limits:
+        # TODO: one CPU and 1Gi of memory.
+        cpu:
+        memory:
+      # What Kubernetes reserves on the node for the worker pod.
+      requests:
+        cpu: 250m
+        memory: 512Mi

@@ -139,10 +139,18 @@ def save_gemini_api_key(key: str) -> None:
     GEMINI_KEY_FILE.write_text(key.strip())
 
 
-def lesson_variables(settings: Settings) -> dict[str, str]:
-    """Values substituted for {{NAME}} in lesson text and starter files."""
+def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -> dict[str, str]:
+    """Values substituted for {{NAME}} in lesson text and starter files.
+
+    images maps a tag such as "v1" to the digest name of the learner's pushed
+    image, when it is known.
+    """
     registry = settings.registry or KIND_REGISTRY
+    images = images or {}
+    unknown = f"{registry}/{IMAGE_NAME}@sha256:<the digest of your image>"
     return {
+        "IMAGE_V1": images.get("v1") or unknown,
+        "IMAGE_V2": images.get("v2") or unknown,
         "REGISTRY": registry,
         "PLATFORM": settings.platform or host_platform(),
         "WORKER_IMAGE": settings.worker_image or f"{SUBSTRATE_IMAGE_REPO}/ateworker-gvisor:{SUBSTRATE_VERSION}",

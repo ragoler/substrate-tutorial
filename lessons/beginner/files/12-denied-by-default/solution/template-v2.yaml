@@ -1,0 +1,59 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The recipe for version 2 of your agent, which calls a model. Create it with:
+#   kubectl ate create actor-template -f template-v2.yaml
+
+metadata:
+  atespace: {{ATESPACE}}
+  name: {{TEMPLATE_V2}}
+
+workerSelector:
+  matchLabels:
+    {{POOL_LABEL_KEY}}: {{POOL_LABEL_VALUE}}
+
+containers:
+- name: agent
+  image: {{IMAGE_V2}}
+  env:
+  # Python reads the certificates it trusts from the file named here.
+  - name: SSL_CERT_FILE
+    value: {{TRUST_BUNDLE_DIR}}/{{TRUST_BUNDLE_FILE}}
+  volumeMounts:
+  - name: trust
+    mountPath: {{TRUST_BUNDLE_DIR}}
+  wakeupProbe:
+    httpGet:
+      path: /readyz
+      port: 80
+
+# Substrate writes the certificate authorities the agent should trust to one
+# file: the egress gateway's own, and the usual public ones.
+volumes:
+- name: trust
+  systemInfo:
+    dataSources:
+    - trustBundle:
+        names:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+        path: {{TRUST_BUNDLE_FILE}}
+
+resources:
+  limits:
+    cpuMillicores: 250
+    memoryBytes: 268435456 # 256Mi
+
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY

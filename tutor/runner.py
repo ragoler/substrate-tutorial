@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import config, workspace
-from .environment import command_env, redact
+from .environment import clean, command_env
 
 _OPERATOR_CHARS = set("();<>|&")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
@@ -216,7 +216,7 @@ class Job:
             data = await self._process.stdout.read(4096)
             if not data:
                 break
-            await self._append(redact(decoder.decode(data)))
+            await self._append(clean(decoder.decode(data)))
         code = await self._process.wait()
         async with self._changed:
             self.exit_code = code

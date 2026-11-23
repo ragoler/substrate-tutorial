@@ -150,3 +150,25 @@ def solution_state(chapter: Chapter, index: int, name: str) -> str | None:
     if path.is_file():
         return path.read_text()
     return start_state(chapter, index, name)
+
+
+def strip_license(text: str) -> str:
+    """Drops the license header that repository files carry, for the learner's copy."""
+    lines = text.splitlines(keepends=True)
+    if not lines or "Copyright" not in lines[0]:
+        return text
+    index = 0
+    while index < len(lines) and lines[index].startswith("#"):
+        index += 1
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    return "".join(lines[index:])
+
+
+def learner_file(chapter: Chapter, index: int, name: str, kind: str, variables: dict[str, str]) -> str | None:
+    """A start or solution file as the learner sees it: no license header, variables filled in."""
+    state = start_state if kind == "start" else solution_state
+    text = state(chapter, index, name)
+    if text is None:
+        return None
+    return substitute(strip_license(text), variables)

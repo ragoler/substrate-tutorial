@@ -1,0 +1,97 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""The checks that run the learner's agent locally accept the solutions and reject earlier states."""
+
+import subprocess
+
+import pytest
+
+from tutor import checks, cluster, config, lessons, workspace
+
+LOCAL_STEPS = ["02-write-the-agent", "03-give-it-a-memory", "04-ready-endpoint", "11-a-real-model"]
+
+
+@pytest.fixture
+def chapter():
+    return lessons.load_chapter()
+
+
+@pytest.fixture
+def pushed_images(monkeypatch):
+    """Pretends the learner's images are built and pushed, without Docker."""
+    monkeypatch.setattr(cluster, "run", lambda argv, timeout=30: subprocess.CompletedProcess(argv, 0, "sha256:x", ""))
+    monkeypatch.setattr(cluster, "pushed_image", lambda tag, registry: f"{registry}/{config.IMAGE_NAME}@sha256:{tag}")
+
+
+def _put(chapter, step_id, kind):
+    step = chapter.step(step_id)
+    variables = config.lesson_variables(config.Settings())
+    workspace.write("agent.py", lessons.learner_file(chapter, step.index, "agent.py", kind, variables))
+    return step
+
+
+@pytest.mark.parametrize("step_id", LOCAL_STEPS)
+def test_solution_passes(chapter, pushed_images, step_id):
+    step = _put(chapter, step_id, "solution")
+    results = checks.run(step.check, config.Settings())
+    assert results.passed, [r for r in results if not r.ok]
+
+
+@pytest.mark.parametrize("step_id", LOCAL_STEPS)
+def test_start_state_fails(chapter, pushed_images, step_id):
+    step = _put(chapter, step_id, "start")
+    results = checks.run(step.check, config.Settings())
+    assert not results.passed
+    assert all(r.detail for r in results if not r.ok), "every failure explains itself"
+
+
+def test_missing_file_is_reported(chapter):
+    results = checks.run("write_the_agent", config.Settings())
+    assert [r.label for r in results] == ["agent.py exists"]
+
+
+def test_syntax_error_names_the_line(chapter):
+    workspace.write("agent.py", "def broken(:\n    pass\n")
+    results = checks.run("write_the_agent", config.Settings())
+    assert not results.passed and "Line 1" in results[-1].detail
+
+
+def test_crashing_agent_shows_its_output(chapter):
+    workspace.write("agent.py", "raise SystemExit('boom at startup')\n")
+    results = checks.run("write_the_agent", config.Settings())
+    assert not results.passed and "boom at startup" in results[-1].detail
+
+
+def test_history_kept_in_a_file_is_rejected(chapter):
+    step = _put(chapter, "03-give-it-a-memory", "solution")
+    source = workspace.read("agent.py").replace(
+        "history = []",
+        "import pathlib\nhistory = json.loads(pathlib.Path('h.json').read_text()) if pathlib.Path('h.json').exists() else []",
+    ).replace(
+        "        self.send_json(200, {\"reply\": reply})",
+        "        pathlib.Path('h.json').write_text(json.dumps(history))\n        self.send_json(200, {\"reply\": reply})",
+    )
+    workspace.write("agent.py", source)
+    results = checks.run(step.check, config.Settings())
+    assert not results.passed and "process memory" in results[-1].label
+
+
+def test_key_in_code_is_rejected(chapter, pushed_images):
+    step = _put(chapter, "11-a-real-model", "solution")
+    workspace.write("agent.py", workspace.read("agent.py").replace('os.environ.get("GEMINI_API_KEY", "placeholder")', '"hard-coded-key"'))
+    results = checks.run(step.check, config.Settings())
+    failed = [r.label for r in results if not r.ok]
+    assert any("placeholder" in label for label in failed)

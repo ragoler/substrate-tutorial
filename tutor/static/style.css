@@ -1,0 +1,188 @@
+/* Copyright 2026 The Agent Substrate Authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+*/
+
+:root {
+  --ink: #1b2330;
+  --muted: #5d6b7e;
+  --line: #d9dee6;
+  --paper: #ffffff;
+  --wash: #f4f6f9;
+  --accent: #1a5fd0;
+  --accent-ink: #ffffff;
+  --good: #16794a;
+  --bad: #b3261e;
+  --warn-wash: #fff6e0;
+  --console: #10151c;
+  --console-ink: #dbe3ee;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  color: var(--ink);
+  background: var(--wash);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+body { display: flex; flex-direction: column; }
+
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); padding: 6px 12px; }
+button:disabled { opacity: 0.55; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.ghost:hover, button.link:hover { background: var(--wash); }
+button.small { padding: 3px 9px; font-size: 13px; }
+button.link { border: none; background: none; color: var(--accent); padding: 0 4px; font-size: 13px; }
+input, select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: var(--paper); }
+.spacer { flex: 1; }
+code { font-family: var(--mono); font-size: 0.92em; }
+
+/* Top bar ----------------------------------------------------------------- */
+
+.topbar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--paper); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; white-space: nowrap; }
+.brand span { font-weight: 400; color: var(--muted); }
+.step-select { max-width: 320px; }
+.progress { display: flex; gap: 4px; align-items: center; }
+.progress i { width: 14px; height: 6px; border-radius: 3px; background: var(--line); }
+.progress i.passed { background: var(--good); }
+.progress i.current { outline: 2px solid var(--accent); outline-offset: 1px; }
+.badge { font-size: 13px; border-radius: 999px; padding: 3px 11px; background: var(--wash); }
+.badge.missing { background: var(--warn-wash); border-color: #e2c275; }
+
+/* Layout ------------------------------------------------------------------ */
+
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 40%) 1fr; }
+.lesson-pane { display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-right: 1px solid var(--line); }
+.work-pane { display: grid; grid-template-rows: minmax(160px, 46%) 1fr; min-height: 0; min-width: 0; }
+
+/* Lesson ------------------------------------------------------------------ */
+
+.lesson-head { padding: 14px 22px 4px; }
+.step-meta { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
+.lesson-head h1 { margin: 2px 0 0; font-size: 24px; }
+.lesson { flex: 1; overflow-y: auto; padding: 4px 22px 18px; }
+.lesson h2 { font-size: 17px; margin: 22px 0 6px; }
+.lesson p, .lesson li { max-width: 62ch; }
+.lesson a { color: var(--accent); }
+.lesson pre { position: relative; background: var(--wash); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 13px; }
+.lesson pre.console { background: var(--console); color: var(--console-ink); border-color: var(--console); cursor: pointer; padding-right: 110px; white-space: pre-wrap; word-break: break-word; }
+.lesson pre.console::before { content: "$ "; color: #7f8ea3; }
+.lesson pre .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 2px 8px; opacity: 0.85; color: var(--ink); }
+.lesson :not(pre) > code { background: var(--wash); border-radius: 4px; padding: 1px 4px; }
+
+.check-area { border-top: 1px solid var(--line); padding: 10px 22px 12px; background: var(--paper); max-height: 46%; overflow-y: auto; }
+.check-buttons { display: flex; gap: 8px; align-items: center; }
+.results { list-style: none; margin: 8px 0 0; padding: 0; }
+.results li { padding: 3px 0 3px 24px; position: relative; font-size: 14px; }
+.results li::before { position: absolute; left: 2px; font-weight: 700; }
+.results li.ok::before { content: "\2713"; color: var(--good); }
+.results li.fail::before { content: "\2717"; color: var(--bad); }
+.results li.fail { color: var(--bad); }
+.results .detail { display: block; color: var(--ink); background: var(--wash); border-radius: 4px; padding: 4px 8px; margin-top: 3px; white-space: pre-wrap; font-size: 13px; word-break: break-word; }
+.results li.summary { padding-left: 0; font-weight: 600; }
+.results li.summary::before { content: none; }
+.results li.summary.ok { color: var(--good); }
+
+/* Editor ------------------------------------------------------------------ */
+
+.editor-pane { display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-bottom: 1px solid var(--line); }
+.tabs { display: flex; gap: 2px; padding: 6px 8px 0; background: var(--wash); border-bottom: 1px solid var(--line); min-height: 36px; overflow-x: auto; }
+.tabs button { border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: none; font-family: var(--mono); font-size: 13px; padding: 5px 12px; }
+.tabs button.active { background: var(--paper); border-color: var(--line); margin-bottom: -1px; }
+.tabs select { margin: 0 0 4px auto; font-size: 13px; padding: 2px 6px; }
+.editor-host { flex: 1; min-height: 0; position: relative; }
+.editor-host .CodeMirror { position: absolute; inset: 0; height: auto; font-family: var(--mono); font-size: 13px; }
+.editor-empty { flex: 1; padding: 20px; color: var(--muted); }
+.editor-status { display: flex; justify-content: space-between; padding: 2px 10px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); min-height: 22px; }
+
+/* Console and tutor -------------------------------------------------------- */
+
+.bottom-pane { display: grid; grid-template-columns: 3fr 2fr; min-height: 0; }
+.pane-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; padding: 5px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.console-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--console); color: var(--console-ink); }
+.console-pane .pane-title { color: #8c9bb0; border-bottom: 1px solid #232c38; }
+.console-output { flex: 1; margin: 0; padding: 8px 10px; overflow: auto; font: 13px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.console-output .cmd { color: #8fd0ff; }
+.console-output .dim { color: #66758a; }
+.console-output .err { color: #ff9c8f; }
+.console-output .note { color: #d9c27a; }
+.console-input { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid #232c38; }
+.console-input .prompt { color: #7f8ea3; font-family: var(--mono); }
+.console-input input { flex: 1; background: transparent; border: none; outline: none; color: var(--console-ink); font: 13px var(--mono); padding: 4px 0; }
+.console-input button { color: var(--ink); }
+.jobs { display: flex; gap: 6px; flex-wrap: wrap; text-transform: none; letter-spacing: 0; }
+.job { display: inline-flex; align-items: center; gap: 6px; background: #1d2835; border: 1px solid #2f3d4f; border-radius: 999px; padding: 1px 4px 1px 9px; font: 12px var(--mono); color: var(--console-ink); max-width: 100%; }
+.job .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; cursor: pointer; }
+.job::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #4fd08a; flex: none; }
+.job button { border: none; background: #33445a; color: var(--console-ink); border-radius: 999px; padding: 0 8px; font-size: 11px; }
+
+.tutor-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--paper); border-left: 1px solid var(--line); }
+.tutor-pane .pane-title { color: var(--muted); border-bottom: 1px solid var(--line); }
+.tutor-model { text-transform: none; letter-spacing: 0; color: var(--muted); }
+.tutor-messages { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.message { border-radius: 8px; padding: 7px 10px; font-size: 14px; max-width: 96%; }
+.message p { margin: 0 0 6px; }
+.message p:last-child { margin-bottom: 0; }
+.message pre { background: var(--console); color: var(--console-ink); border-radius: 6px; padding: 7px 9px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.message.tutor { background: #eef4ff; align-self: flex-start; }
+.message.hint { background: var(--warn-wash); align-self: flex-start; }
+.message.user { background: var(--wash); align-self: flex-end; }
+.message.notice { color: var(--muted); font-size: 13px; padding: 2px 4px; }
+.message.error { background: #fdecea; color: var(--bad); }
+.message .who { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 2px; }
+.tutor-input { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); }
+.tutor-input input { flex: 1; min-width: 0; }
+
+/* Dialogs ----------------------------------------------------------------- */
+
+.dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; width: min(640px, 92vw); max-height: 90vh; overflow-y: auto; }
+.dialog.wide { width: min(900px, 94vw); }
+.dialog::backdrop { background: rgba(16, 21, 28, 0.45); }
+.dialog h2 { margin: 0 0 6px; font-size: 20px; }
+.dialog h3 { margin: 16px 0 4px; font-size: 15px; }
+.dialog-intro { color: var(--muted); margin: 4px 0 12px; font-size: 14px; }
+.dialog label { display: block; margin: 9px 0; font-size: 14px; }
+.dialog label input, .dialog label select { display: block; width: 100%; margin-top: 3px; }
+.dialog label small { color: var(--muted); }
+.dialog-buttons { display: flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 14px; }
+.choices { display: grid; gap: 8px; }
+.choice { display: flex !important; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin: 0 !important; cursor: pointer; }
+.choice input { width: auto !important; margin-top: 4px !important; }
+.choice span { display: block; color: var(--muted); font-size: 13px; }
+.choice:has(input:checked) { border-color: var(--accent); background: #f3f7ff; }
+.setup-fields { margin-top: 10px; }
+.warning { background: var(--warn-wash); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+.preflight { list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; }
+.preflight li { padding: 2px 0 2px 22px; position: relative; }
+.preflight li::before { position: absolute; left: 2px; font-weight: 700; }
+.preflight li.ok::before { content: "\2713"; color: var(--good); }
+.preflight li.fail::before { content: "\2717"; color: var(--bad); }
+.preflight li span { color: var(--muted); }
+.preflight li.fail em { display: block; font-style: normal; color: var(--bad); }
+.setup-log { background: var(--console); color: var(--console-ink); border-radius: 8px; padding: 10px; height: 260px; overflow: auto; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; margin: 12px 0 0; }
+.setup-log .step { color: #8fd0ff; font-weight: 700; }
+#solution-body h3 { font-family: var(--mono); }
+#solution-body pre { background: var(--wash); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; font: 13px/1.45 var(--mono); max-height: 46vh; }
+
+@media (max-width: 1000px) {
+  .layout { grid-template-columns: 1fr; grid-auto-rows: minmax(60vh, auto); overflow-y: auto; }
+  .bottom-pane { grid-template-columns: 1fr; grid-auto-rows: minmax(220px, 1fr); }
+}

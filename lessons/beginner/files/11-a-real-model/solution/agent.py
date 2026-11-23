@@ -1,0 +1,117 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A tiny chat agent. One running copy of this program serves one user."""
+
+import json
+import os
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Substrate delivers requests to port 80. The PORT variable lets you run the
+# agent on another port on your own machine.
+PORT = int(os.environ.get("PORT", "80"))
+
+MODEL = "{{GEMINI_MODEL}}"
+# MODEL_URL can be overridden for tests. Normally it is the real Gemini API.
+MODEL_URL = os.environ.get(
+    "MODEL_URL",
+    f"https://{{GEMINI_API_HOST}}/v1beta/models/{MODEL}:generateContent",
+)
+# On your own machine the key comes from the environment. On Substrate there
+# is no key in the actor: the egress gateway replaces the placeholder.
+API_KEY = os.environ.get("GEMINI_API_KEY", "placeholder")
+
+# The conversation so far. It lives in this process's memory and nowhere else.
+history = []
+
+
+def call_model(contents):
+    """Sends a conversation to the model and returns its reply as text.
+
+    contents is a list such as
+    [{"role": "user", "parts": [{"text": "hello"}]},
+     {"role": "model", "parts": [{"text": "hi there"}]}]
+    """
+    request = urllib.request.Request(
+        MODEL_URL,
+        data=json.dumps({"contents": contents}).encode(),
+        headers={"Content-Type": "application/json", "x-goog-api-key": API_KEY},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            body = json.load(response)
+        return body["candidates"][0]["content"]["parts"][0]["text"]
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode(errors="replace")[:300]
+        return f"[model error] HTTP {err.code}: {detail}"
+    except Exception as err:
+        return f"[model error] {type(err).__name__}: {err}"
+
+
+def think(message):
+    """Returns the agent's reply to one message, given the conversation so far."""
+    contents = []
+    for entry in history:
+        role = "user" if entry["role"] == "user" else "model"
+        contents.append({"role": role, "parts": [{"text": entry["text"]}]})
+    contents.append({"role": "user", "parts": [{"text": message}]})
+    return call_model(contents)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/readyz":
+            # Substrate's wake-up probe. It must not touch the conversation.
+            self.send_json(200, {"ready": True})
+        elif self.path == "/history":
+            self.send_json(200, {"history": history})
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/chat":
+            self.send_json(404, {"error": "not found"})
+            return
+        message = self.read_json()["message"]
+        reply = think(message)
+        history.append({"role": "user", "text": message})
+        history.append({"role": "agent", "text": reply})
+        self.send_json(200, {"reply": reply})
+
+    # Helpers. You do not need to change anything below this line. -----------
+
+    def read_json(self):
+        """Returns the request body parsed as JSON."""
+        length = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def send_json(self, status, body):
+        """Sends a JSON response."""
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, fmt, *args):
+        # One line per request on standard output, where Substrate collects logs.
+        print(f"{self.command} {self.path}", flush=True)
+
+
+if __name__ == "__main__":
+    print(f"chat agent listening on port {PORT}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

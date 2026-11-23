@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from . import config
 
@@ -39,3 +40,11 @@ def redact(text: str) -> str:
     if len(key) >= 8 and key in text:
         text = text.replace(key, "<redacted>")
     return text
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def clean(text: str) -> str:
+    """Prepares command output for the page: no color codes, no API key."""
+    return redact(_ANSI.sub("", text))

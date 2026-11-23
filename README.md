@@ -35,7 +35,7 @@ enters the agent.
 
 You need:
 
-- Python 3.10 or later
+- Python 3.11 or later
 - [Docker](https://docs.docker.com/get-docker/), with at least 4 GB of memory
 - [`kubectl`](https://kubernetes.io/docs/tasks/tools/)
 - [Go](https://go.dev/doc/install), which builds Substrate's installer and CLI

@@ -23,11 +23,11 @@ cd "$(dirname "$0")"
 
 PYTHON="${PYTHON:-python3}"
 if ! command -v "${PYTHON}" >/dev/null; then
-  echo "error: ${PYTHON} not found. Install Python 3.10 or later." >&2
+  echo "error: ${PYTHON} not found. Install Python 3.11 or later." >&2
   exit 1
 fi
-if ! "${PYTHON}" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
-  echo "error: Python 3.10 or later is required, found $("${PYTHON}" --version)." >&2
+if ! "${PYTHON}" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+  echo "error: Python 3.11 or later is required, found $("${PYTHON}" --version)." >&2
   exit 1
 fi
 

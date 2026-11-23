@@ -170,7 +170,8 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .choices { display: grid; gap: 8px; }
 .choice { display: flex !important; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin: 0 !important; cursor: pointer; }
 .choice input { width: auto !important; margin-top: 4px !important; }
-.choice span { display: block; color: var(--muted); font-size: 13px; }
+.choice div > span { display: block; color: var(--muted); font-size: 13px; }
+.choice div > span span { display: inline; }
 .choice:has(input:checked) { border-color: var(--accent); background: #f3f7ff; }
 .setup-fields { margin-top: 10px; }
 .warning { background: var(--warn-wash); border-radius: 6px; padding: 7px 10px; font-size: 13px; }

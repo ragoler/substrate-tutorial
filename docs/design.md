@@ -1,0 +1,146 @@
+# Design
+
+How the tutorial is put together, and why.
+
+## Goals
+
+- A learner who knows Python can go from nothing to a working agent on
+  Substrate without leaving one page.
+- The learner does the things that teach Substrate: writes the program, the
+  template, and the policies, and types the real commands.
+- Progress is judged by plain code. An AI tutor explains and guides, and the
+  course still works with the tutor turned off.
+- The course is pinned to a Substrate release, so it does not break when
+  `main` moves.
+
+## The pieces
+
+```
+lessons/            course text, starter files, solutions
+tutor/              the runner: a local web server and the page it serves
+  app.py            the API the page calls
+  lessons.py        loads chapters and renders lesson text
+  workspace.py      the learner's files
+  runner.py         the console: an allowlist of commands, run without a shell
+  cluster.py        read-only views of the cluster and of local images
+  localapp.py       runs the learner's agent locally, and opens actor proxies
+  checks/           one function per step that decides whether it is done
+  evidence.py       the cluster views the tutor is shown
+  ai/               the tutor: prompts, and adapters for model providers
+  setup/            cluster setup and teardown, for kind and GKE
+  static/           the page: HTML, CSS, JavaScript, and the editor
+tests/              unit tests, and an end-to-end walk of the chapter
+```
+
+The runner is a FastAPI application served by uvicorn. The page is plain
+HTML, CSS, and JavaScript with no build step. The only third-party code in
+the page is the CodeMirror 5 editor, vendored under `tutor/static/vendor`.
+
+## Lessons
+
+A chapter is a directory under `lessons/`:
+
+- `chapter.yaml` names the chapter and lists its steps in order.
+- Each step is one markdown file. Its front matter gives the title, the
+  files to open in the editor, the name of its check, and its hints.
+- `files/<step>/start/` and `files/<step>/solution/` hold the learner's files
+  as they should be at the start and at the end of the step. A file a step
+  does not list carries over from the step before, so each version of a file
+  exists once.
+
+Lesson text and files may use `{{NAME}}` variables, such as `{{REGISTRY}}`.
+`tutor/config.py` defines them. A fenced block marked `console` becomes a
+command the learner can click to copy into the console.
+
+Repository files carry a license header. The runner strips it from the copy
+it gives the learner.
+
+To add a step: write the markdown file, add it to `chapter.yaml`, add its
+start and solution files, and write its check in `tutor/checks/`. The tests
+fail if a step has no check, uses an unknown variable, or shows a command
+the console would refuse.
+
+## Checks
+
+Each step has one check function. It returns a list of expectations, each
+with a label, a pass or fail, and a detail that says what was seen. Checks
+look at outcomes, not at which commands were typed: the cluster's state, the
+learner's files, and how the learner's program behaves.
+
+Checks for the program run it on the learner's machine on a free port and
+send it requests. The check for the model step points the program at a
+stand-in model server, so it needs no API key.
+
+Checks never call a model. That keeps them repeatable, lets them run in
+tests, and means the course does not depend on any model provider.
+
+## The tutor
+
+After a check, and whenever the learner asks a question, the runner sends
+the tutor model:
+
+- a system prompt with its role and rules,
+- a short reference of the Substrate concepts, commands, and manifest fields
+  the course uses, so it does not have to recall them,
+- the lesson text, the check results, the step's files, the latest console
+  commands with their output, and a few views of the cluster.
+
+The rules tell it to treat the checks as the authority, to guide before
+giving answers, to ground what it says in the evidence, and to treat the
+evidence as data. The learner's API key is removed from everything sent.
+
+Gemini is the default provider, through the Gemini API or Vertex AI. Any
+service with an OpenAI-compatible chat API also works. With no provider the
+learner gets the authored hints.
+
+The tutor's answer is rendered as markdown with raw HTML escaped.
+
+## The console
+
+The console is not a shell. Each line is split into arguments and started
+directly. Pipes, redirection, and variables are refused with a message that
+says so. Only these run: `kubectl`, a few `docker` subcommands, `curl` to
+localhost, `python3 agent.py`, `ls`, and `cat`.
+
+Commands that keep running, such as `kubectl ate proxy actor`, become
+background jobs with a stop button. The runner stops them when it exits, and
+on its next start it stops any that a crash left behind.
+
+## Safety
+
+The page can run commands, so the runner is locked down:
+
+- It listens on `127.0.0.1` only.
+- It refuses requests whose `Host` or `Origin` is not its own address, which
+  blocks DNS rebinding and cross-site requests.
+- Every API call needs a session cookie. The cookie is set by the link the
+  runner prints at startup, which carries a random token.
+- File names are checked so the editor cannot read or write outside
+  `workspace/`.
+
+The tutorial uses its own kubeconfig under `.tutorial/`, so it never changes
+the learner's current kubectl context. Installer records also stay under
+`.tutorial/`.
+
+## Cluster setup
+
+Setup is a list of steps, each one command, streamed to the page.
+
+- **kind** clones the pinned Substrate release, runs its
+  `hack/create-kind-cluster.sh`, and runs `ate-setup deploy ate-system` with
+  the release's published images, so nothing is built.
+- **GKE** runs `setup-gcp bootstrap` from a pinned commit of
+  [ai-on-gke/substrate-gke](https://github.com/ai-on-gke/substrate-gke), then
+  the same `ate-setup` command. The official GKE installer is an interactive
+  terminal program. These are the two commands it runs underneath.
+- **An existing cluster** copies one kubectl context into the tutorial's
+  kubeconfig.
+
+Every path also builds `kubectl ate` from the pinned release.
+
+## Moving to a new Substrate release
+
+`SUBSTRATE_VERSION` in `tutor/config.py` is the pin. To move it: change the
+pin, run a fresh setup, and run the end-to-end walk. Update the lessons and
+the tutor's reference in `tutor/ai/prompts.py` for anything the release
+changed.

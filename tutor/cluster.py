@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Any
 
@@ -112,17 +113,23 @@ def actor_has_own_snapshot(actor: dict | None) -> bool:
     return any(snapshot.get("owner") == "SNAPSHOT_OWNER_ACTOR" for snapshot in snapshots)
 
 
+# The sandbox's own startup lines, which arrive on the same stream as the program's output.
+_SANDBOX_LINE = re.compile(r"^[IWEF]\d{4} \d\d:\d\d:\d\d")
+
+
 def actor_logs(name: str, atespace: str = config.ATESPACE, lines: int = 40) -> str:
-    """The tail of what the actor's containers printed. Empty unless it is running."""
+    """The tail of what the actor's program printed. Empty unless it is running."""
     result = ate("logs", "actor", name, "-a", atespace, "--source=containers", timeout=20)
     if result.returncode != 0:
         return ""
     messages = []
     for line in result.stdout.splitlines():
         try:
-            messages.append(json.loads(line).get("message", ""))
+            message = json.loads(line).get("message", "")
         except json.JSONDecodeError:
-            messages.append(line)
+            message = line
+        if not _SANDBOX_LINE.match(message):
+            messages.append(message)
     return redact("\n".join(messages[-lines:]))
 
 

@@ -1,0 +1,11 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Tutorial state: the pinned Substrate checkout, tools, settings, and progress.
+.tutorial/
+
+# The learner's own files.
+workspace/

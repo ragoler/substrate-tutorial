@@ -33,6 +33,12 @@ limitations under the License.
     <button id="settings-button" class="ghost">Settings</button>
   </header>
 
+  <div id="signed-out" class="signed-out" hidden>
+    <h1>Agent Substrate Tutorial</h1>
+    <p>Open the link that <code>./start.sh</code> printed in your terminal. It carries the key for this run of the tutorial.</p>
+    <p id="signed-out-detail"></p>
+  </div>
+
   <main class="layout">
     <section class="lesson-pane">
       <div class="lesson-head">
@@ -107,7 +113,7 @@ limitations under the License.
       <label>Google Cloud project ID <input id="gke-project" placeholder="my-project-123"></label>
       <label>Zone <input id="gke-location" placeholder="us-west1-c"></label>
       <label>Cluster name <input id="gke-cluster" placeholder="substrate-tutorial"></label>
-      <p class="warning">This creates a GKE cluster with two c3-standard-4 nodes, storage buckets, and an image repository. They cost money until you delete them.</p>
+      <p class="warning">This creates a GKE cluster with two c3-standard-4 nodes, storage buckets, and an image repository. They cost money until you delete them. It also adds the repository to your Docker configuration, so Docker can push to it.</p>
     </div>
     <div class="setup-fields" id="setup-fields-existing" hidden>
       <label>kubectl context <input id="existing-context" placeholder="my-cluster-context"></label>
@@ -128,24 +134,33 @@ limitations under the License.
 
   <dialog id="settings-dialog" class="dialog">
     <h2>Settings</h2>
-    <label>Gemini API key
-      <input id="set-gemini-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off">
-      <small id="set-gemini-status"></small>
-    </label>
-    <p class="dialog-intro">The key stays in a file on this machine. The tutor uses it, and so does your agent from the "A real model" step on. Create one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>
+    <h3>Reaching Gemini</h3>
+    <p class="dialog-intro">Used by the tutor, and by your own agent from the "A real model" step on.</p>
+    <div class="choices">
+      <label class="choice"><input type="radio" name="model-access" value="vertex">
+        <div><strong>Vertex AI, with my Google Cloud credentials</strong><span>No key to create. Uses the credentials from <code>gcloud auth application-default login</code>.</span></div></label>
+      <div class="setup-fields" id="set-vertex-fields">
+        <label>Google Cloud project ID <input id="set-vertex-project" placeholder="my-project-123"></label>
+        <label>Location <input id="set-vertex-location" placeholder="global"></label>
+      </div>
+      <label class="choice"><input type="radio" name="model-access" value="api-key">
+        <div><strong>A Gemini API key</strong><span>Create one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. It stays in a file on this machine.</span></div></label>
+      <div class="setup-fields" id="set-key-fields">
+        <label>Gemini API key
+          <input id="set-gemini-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off">
+          <small id="set-gemini-status"></small>
+        </label>
+      </div>
+    </div>
     <h3>AI tutor</h3>
     <label>Provider
       <select id="set-provider">
-        <option value="gemini">Gemini</option>
+        <option value="gemini">Gemini, reached as chosen above</option>
         <option value="openai-compatible">Another service (OpenAI-compatible API)</option>
         <option value="none">Off: authored hints only</option>
       </select>
     </label>
     <label>Model <input id="set-model" placeholder="model name"></label>
-    <div id="set-gemini-fields">
-      <label>Use Vertex AI with this Google Cloud project instead of the key <input id="set-vertex-project" placeholder="optional project ID"></label>
-      <label>Vertex AI location <input id="set-vertex-location" placeholder="global"></label>
-    </div>
     <div id="set-openai-fields" hidden>
       <label>Base URL <input id="set-base-url" placeholder="http://localhost:11434/v1"></label>
       <label>API key <input id="set-tutor-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off"><small id="set-tutor-key-status"></small></label>

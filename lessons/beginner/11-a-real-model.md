@@ -4,21 +4,29 @@ part: A real model
 summary: Replace the stand-in reply with a call to Gemini.
 files: [agent.py, Dockerfile]
 check: a_real_model
-needs_cluster: false
 hints:
-  - "The key line is `API_KEY = os.environ.get(\"GEMINI_API_KEY\", \"placeholder\")`."
+  - "The credential line is `CREDENTIAL = os.environ.get(\"{{CREDENTIAL_ENV}}\", \"placeholder\")`."
   - "In `think()`, turn each history entry into `{\"role\": ..., \"parts\": [{\"text\": entry[\"text\"]}]}`. Gemini calls the agent's role `model`, so map `agent` to `model`. Then add the new message as a `user` entry and return `call_model(contents)`."
   - "Build and push with the tag `v2` this time: `{{REGISTRY}}/{{IMAGE_NAME}}:v2`."
 ---
 ## Give the agent a brain
 
 So far `think()` only repeats what it hears. Now it will ask a real model,
-Gemini, and send the whole conversation each time so the model has context.
+Gemini, through {{MODEL_SERVICE}}. It sends the whole conversation each time,
+so the model has context.
 
+{{#if VERTEX}}
+You reach Gemini with your Google Cloud credentials, so there is no key to
+create. The tutorial asks gcloud for a short-lived **access token** whenever
+one is needed. If that ever fails, run
+`gcloud auth application-default login` in a terminal.
+{{/if}}
+{{#if API_KEY}}
 You need a Gemini API key for this part. Create one at
 [aistudio.google.com/apikey](https://aistudio.google.com/apikey), then open
-**Settings** at the top of this page and paste it under *Gemini API key*.
-The tutorial keeps it in a file on your machine and never shows it again.
+**Settings** at the top of this page and paste it. The tutorial keeps it in a
+file on your machine and never shows it again.
+{{/if}}
 
 ## Your turn
 
@@ -31,12 +39,12 @@ import urllib.error
 import urllib.request
 
 MODEL = "{{GEMINI_MODEL}}"
-# MODEL_URL can be overridden for tests. Normally it is the real Gemini API.
+# MODEL_URL can be overridden for tests. Normally it is {{MODEL_SERVICE}}.
 MODEL_URL = os.environ.get(
     "MODEL_URL",
-    f"https://{{GEMINI_API_HOST}}/v1beta/models/{MODEL}:generateContent",
+    f"{{MODEL_URL_FSTRING}}",
 )
-API_KEY = "TODO"
+CREDENTIAL = "TODO"
 
 
 def call_model(contents):
@@ -49,7 +57,7 @@ def call_model(contents):
     request = urllib.request.Request(
         MODEL_URL,
         data=json.dumps({"contents": contents}).encode(),
-        headers={"Content-Type": "application/json", "x-goog-api-key": API_KEY},
+        headers={"Content-Type": "application/json", {{AUTH_HEADER_PY}}},
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -62,9 +70,10 @@ def call_model(contents):
         return f"[model error] {type(err).__name__}: {err}"
 ```
 
-2. Set `API_KEY`. Read it from the environment variable `GEMINI_API_KEY`,
-   and when that variable is not set, use the literal word `placeholder`.
-   The reason for the placeholder becomes clear in three steps.
+2. Set `CREDENTIAL`. Read it from the environment variable
+   `{{CREDENTIAL_ENV}}`, and when that variable is not set, use the literal
+   word `placeholder`. The reason for the placeholder becomes clear in three
+   steps.
 
 3. Rewrite `think()`. Build `contents` from the history, add the new
    message as the last `user` entry, and return what `call_model()` gives
@@ -72,8 +81,8 @@ def call_model(contents):
 
 ## Try it on your machine
 
-When you saved your key in Settings, the console started passing it to
-`python3 agent.py` as `GEMINI_API_KEY`. Stop any old copy, then:
+When you run `python3 agent.py` here, the console passes your {{CREDENTIAL}}
+to it as `{{CREDENTIAL_ENV}}`. Stop any old copy, then:
 
 ```console
 python3 agent.py
@@ -99,5 +108,5 @@ docker build --platform {{PLATFORM}} -t {{REGISTRY}}/{{IMAGE_NAME}}:v2 .
 docker push {{REGISTRY}}/{{IMAGE_NAME}}:v2
 ```
 
-Notice that the key is not in the image and not in the code. Keep it that
-way. Press **Check my work**.
+Notice that the {{CREDENTIAL}} is not in the image and not in the code. Keep
+it that way. Press **Check my work**.

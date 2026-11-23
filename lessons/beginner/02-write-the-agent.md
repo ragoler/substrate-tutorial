@@ -14,7 +14,7 @@ hints:
 
 Substrate does not ask you to use a framework or an SDK. An actor is any
 program in a container that speaks HTTP. The only rule for now is that it
-listens on **port 80**, because that is where Substrate delivers requests.
+listens on **port 80**, the port Substrate sends requests to by default.
 
 Your agent starts as a tiny web server. `agent.py` is open in the editor. It
 already has the plumbing: a server, a helper that reads JSON, and a helper

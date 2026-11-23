@@ -32,16 +32,16 @@ import signal
 import subprocess
 import sys
 import time
-from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import config, workspace
-from .environment import clean, command_env
+from . import config, modelaccess, workspace
+from .environment import StreamCleaner, command_env
 
 _OPERATOR_CHARS = set("();<>|&")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 _DOCKER_SUBCOMMANDS = {"build", "push", "inspect", "images", "tag"}
+_KUBECTL_CLUSTER_FLAGS = ("--kubeconfig", "--context", "--cluster", "--server", "-s", "--user", "--token", "--as", "--as-group")
 _CURL_DATA_OPTIONS = {"-d", "--data", "--data-raw", "--json"}
 _CURL_VALUE_OPTIONS = _CURL_DATA_OPTIONS | {"-X", "--request", "-H", "--header", "-m", "--max-time"}
 _CURL_FLAGS = {"-i", "--include", "-s", "--silent", "-S", "--show-error", "-v", "--verbose", "-f", "--fail", "-I", "--head", "-G", "--get"}
@@ -102,15 +102,23 @@ def parse(text: str) -> Command:
     )
 
 
+def _has_flag(args: list[str], *names: str) -> bool:
+    """True when one of the flags is present, alone or as --name=value."""
+    return any(arg == name or arg.startswith(name + "=") for arg in args for name in names)
+
+
 def _kubectl(display: str, argv: list[str]) -> Command:
     args = argv[1:]
-    if args[:1] == ["edit"] or "-it" in args or "--tty" in args or "-i" in args:
+    if _has_flag(args, *_KUBECTL_CLUSTER_FLAGS):
+        raise CommandError("The console always talks to the tutorial's cluster. Leave out flags that choose another one.")
+    if args[:1] == ["edit"] or _has_flag(args, "-i", "-t", "-it", "-ti", "--tty", "--stdin"):
         raise CommandError("That needs an interactive terminal. Change the file in the editor and apply it instead.")
-    background = args[:3] == ["ate", "proxy", "actor"]
-    if "-w" in args or "--watch" in args:
-        background = True
-    if "logs" in args and ("-f" in args or "--follow" in args):
-        background = True
+    background = (
+        args[:3] == ["ate", "proxy", "actor"]
+        or args[:1] in (["port-forward"], ["proxy"])
+        or _has_flag(args, "-w", "--watch", "--watch-only")
+        or ("logs" in args and _has_flag(args, "-f", "--follow"))
+    )
     return Command(display, argv, background)
 
 
@@ -142,8 +150,8 @@ def _curl(display: str, argv: list[str]) -> Command:
             value = attached if attached else next(args, None)
             if value is None:
                 raise CommandError(f"curl {name} needs a value.")
-            if name in _CURL_DATA_OPTIONS and value.startswith("@"):
-                raise CommandError("Sending a file with @ is not available here. Put the data in quotes instead.")
+            if value.startswith("@") and name not in ("-X", "--request", "-m", "--max-time"):
+                raise CommandError("Reading a value from a file with @ is not available here. Put it in quotes instead.")
         elif arg in _CURL_FLAGS:
             continue
         elif arg.startswith("-"):
@@ -161,10 +169,21 @@ def _curl(display: str, argv: list[str]) -> Command:
 def _python(display: str, argv: list[str]) -> Command:
     if argv[1:] != ["agent.py"]:
         raise CommandError("Only python3 agent.py is available here. It runs your agent on this machine.")
-    env = {"PORT": str(config.LOCAL_AGENT_PORT)}
-    key = config.gemini_api_key()
-    if key:
-        env["GEMINI_API_KEY"] = key
+    env = {"PORT": str(config.LOCAL_AGENT_PORT), "HOST": "127.0.0.1"}
+    if "SSL_CERT_FILE" not in os.environ:
+        # Some Python installs ship without root certificates, which breaks the HTTPS call to the model.
+        try:
+            import certifi
+
+            env["SSL_CERT_FILE"] = certifi.where()
+        except ImportError:
+            pass
+    # Off the cluster there is no gateway to add the credential, so pass it in.
+    access = modelaccess.resolve(config.Settings.load())
+    try:
+        env[access.credential_env] = modelaccess.credential(access)
+    except modelaccess.ModelAccessError:
+        pass  # not configured yet; the agent then sends its placeholder
     return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env)
 
 
@@ -236,11 +255,17 @@ class Job:
     async def _pump(self) -> None:
         assert self._process and self._process.stdout
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        cleaner = StreamCleaner()
         while True:
             data = await self._process.stdout.read(4096)
             if not data:
                 break
-            await self._append(clean(decoder.decode(data)))
+            text = cleaner.feed(decoder.decode(data))
+            if text:
+                await self._append(text)
+        rest = cleaner.flush()
+        if rest:
+            await self._append(rest)
         code = await self._process.wait()
         async with self._changed:
             self.exit_code = code
@@ -288,18 +313,32 @@ def _jobs_file():
     return config.STATE_DIR / "background-jobs.json"
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def reap_orphans() -> int:
-    """Stops background commands a previous run left behind, for example after a crash.
+    """Stops commands a previous run left behind, for example after a crash.
 
     A leftover actor proxy would keep its port, and the learner's next proxy
-    command would fail with "address already in use".
+    command would fail with "address already in use". Commands that belong to
+    another tutorial that is still running are left alone.
     """
     try:
-        recorded = json.loads(_jobs_file().read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        record = json.loads(_jobs_file().read_text())
+        owner, entries = record["owner"], record["jobs"]
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        return 0
+    if _alive(owner):
         return 0
     stopped = 0
-    for entry in recorded:
+    for entry in entries:
         # Only signal the process if it is still the command that was recorded.
         current = subprocess.run(["ps", "-o", "command=", "-p", str(entry["pid"])], capture_output=True, text=True).stdout
         if entry["marker"] and entry["marker"] in current:
@@ -315,18 +354,26 @@ def reap_orphans() -> int:
 class JobManager:
     """Starts commands and remembers the recent ones."""
 
+    _MAX_FINISHED = 60
+
     def __init__(self) -> None:
-        self._jobs: deque[Job] = deque(maxlen=60)
+        self._jobs: list[Job] = []
 
     def _record(self) -> None:
-        """Writes the running background commands to disk, for reap_orphans."""
+        """Writes the running commands to disk, for reap_orphans."""
         entries = [
             {"pid": job._process.pid, "marker": " ".join(job.command.argv[1:])}
             for job in self._jobs
-            if job.running and job.command.background and job._process
+            if job.running and job._process
         ]
         config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _jobs_file().write_text(json.dumps(entries))
+        _jobs_file().write_text(json.dumps({"owner": os.getpid(), "jobs": entries}))
+
+    def _trim(self) -> None:
+        """Forgets the oldest finished commands. A running one is never forgotten."""
+        finished = [job for job in self._jobs if not job.running]
+        for job in finished[: max(0, len(finished) - self._MAX_FINISHED)]:
+            self._jobs.remove(job)
 
     def get(self, job_id: str) -> Job | None:
         return next((job for job in self._jobs if job.id == job_id), None)
@@ -345,9 +392,9 @@ class JobManager:
         except FileNotFoundError as err:
             raise CommandError(f"{command.argv[0]} is not installed or not on your PATH.") from err
         self._jobs.append(job)
-        if command.background:
-            self._record()
-        else:
+        self._trim()
+        self._record()
+        if not command.background:
             asyncio.create_task(self._enforce_timeout(job))
         return job
 

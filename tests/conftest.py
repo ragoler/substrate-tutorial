@@ -31,10 +31,12 @@ def isolated_dirs(tmp_path, monkeypatch):
         "SETTINGS_FILE": state / "settings.json",
         "PROGRESS_FILE": state / "progress.json",
         "GEMINI_KEY_FILE": state / "gemini-api-key",
+        "VERTEX_TOKEN_FILE": state / "vertex-access-token",
         "KUBECONFIG": state / "kubeconfig",
         "BIN_DIR": state / "bin",
     }.items():
         monkeypatch.setattr(config, name, value)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    # Tests decide the model access themselves; the developer's environment must not.
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"):
+        monkeypatch.delenv(name, raising=False)
     return tmp_path

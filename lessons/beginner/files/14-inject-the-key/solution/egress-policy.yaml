@@ -17,9 +17,12 @@
 
 rules:
 - https:
-    hostnames: ["{{GEMINI_API_HOST}}"]
+    hostnames: ["{{MODEL_HOST}}"]
     # The gateway replaces this header with the Secret's value on the way out.
     effects:
       replaceHeaders:
-      - header: x-goog-api-key
+      - header: {{AUTH_HEADER}}
+{{#if VERTEX}}
+        prefix: "Bearer "
+{{/if}}
         credentialUri: ate-secret://k8s.io/default/{{SECRET_NAMESPACE}}/{{SECRET_NAME}}/{{SECRET_KEY}}

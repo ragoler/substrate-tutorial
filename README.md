@@ -19,7 +19,8 @@ stuck.
 
 A chat agent, one private copy per user, running on Substrate.
 
-The beginner chapter has 14 steps in two parts.
+The beginner chapter has 14 steps in two parts, and takes about an hour and
+a half to two hours.
 
 **Basics.** You write a small Python web server that holds a conversation in
 memory, package it, and run it as a Substrate actor. You suspend it, watch it
@@ -48,8 +49,9 @@ cd substrate-tutorial
 ```
 
 `start.sh` creates a Python virtual environment in `.venv`, installs the
-runner's packages into it, and opens the page. The first thing the page does
-is help you get a cluster:
+runner's packages into it, and opens the page. The link it prints carries a
+key for that run, so keep it to yourself. The first thing the page does is
+help you get a cluster:
 
 | Choice | What happens | Cost |
 |---|---|---|
@@ -66,33 +68,57 @@ done. The tutor then reads the check results, your files, your recent console
 commands, and the state of your cluster, and tells you what to look at next.
 You can also ask it questions.
 
-The tutor uses Gemini by default. Paste a
-[Gemini API key](https://aistudio.google.com/apikey) under **Settings**. The
-same key powers your own agent later in the course. Settings also lets you
-use Vertex AI, any service with an OpenAI-compatible API, such as a local
-model, or no model at all. Without a model you still get the checks and the
-hints the lesson authors wrote.
+The tutor is optional. Without a model you still get the checks and the
+hints the lesson authors wrote. **Settings** also lets you point the tutor at
+any service with an OpenAI-compatible API, such as a local model.
 
 What the tutor is sent stays between your machine and the model you chose.
-Your API key is removed from everything sent to it.
+Your model credential is removed from everything sent to it.
+
+## Reaching Gemini
+
+The tutor, and later your own agent, use Gemini. There are two ways to reach
+it, and you choose one under **Settings** or in a `.env` file:
+
+- **Vertex AI, with your Google Cloud credentials.** No key to create. Sign
+  in once with `gcloud auth application-default login` and name your project.
+- **A Gemini API key** from
+  [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+
+To use a `.env` file, copy the example and fill it in:
+
+```sh
+cp .env.example .env
+```
+
+```sh
+GOOGLE_GENAI_USE_VERTEXAI=true
+GOOGLE_CLOUD_PROJECT=my-project-123
+```
+
+git ignores `.env`, so your project ID and keys stay on your machine. The
+lessons adapt to your choice: the code you write, the host you allow, and
+the header the gateway fills in all match the service you use.
 
 ## Where things are
 
 | Path | What it holds |
 |---|---|
 | `workspace/` | Your files: `agent.py`, the Dockerfile, and the YAML you write. |
-| `.tutorial/` | The tutorial's state: the Substrate release it installed from, the `kubectl ate` binary, its kubeconfig, your settings and progress, and your API key. |
+| `.tutorial/` | The tutorial's state: the Substrate release it installed from, the `kubectl ate` binary, its kubeconfig, your settings and progress, and your model credential. Only you can read it. |
+| `.env` | Your own settings, such as your Google Cloud project. Optional. |
 | `lessons/` | The course text, starter files, and solutions. |
 | `tutor/` | The runner behind the page. |
 
-Both `workspace/` and `.tutorial/` are ignored by git.
+git ignores `workspace/`, `.tutorial/`, and `.env`.
 
 ## Cleaning up
 
 Open the cluster menu at the top of the page and choose **Delete this
 cluster**. For a local cluster that removes the kind cluster and its
 registry. For a GKE cluster it deletes the cluster, its storage buckets, and
-the image repository.
+the image repository. It keeps the service accounts and dashboards that
+other Substrate clusters in the same project share.
 
 To start the course over on the same cluster, delete `workspace/` and
 `.tutorial/progress.json`.
@@ -100,10 +126,11 @@ To start the course over on the same cluster, delete `workspace/` and
 ## Status
 
 The beginner chapter is complete. It is written and tested against Substrate
-v1.0.1 on a local kind cluster.
+v1.0.1 on a local kind cluster, with Gemini reached through Vertex AI, for
+both the tutor and the agent.
 
-Not verified yet: creating a GKE cluster from the page, and answers from the
-real Gemini API, both in the tutor and in the learner's agent.
+Not verified yet: creating a GKE cluster from the page, and the Gemini API
+key path with a real key.
 
 ## Working on the tutorial
 
@@ -116,7 +143,7 @@ The tests need no cluster. To walk the whole chapter against a real one,
 start the tutorial, finish cluster setup in the page, and run:
 
 ```sh
-.venv/bin/python tests/e2e/walk.py "<the link start.sh printed>"
+TUTORIAL_URL="<the link start.sh printed>" .venv/bin/python tests/e2e/walk.py
 ```
 
 [docs/design.md](docs/design.md) explains how the pieces fit, the lesson

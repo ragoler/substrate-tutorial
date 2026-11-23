@@ -18,9 +18,10 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# Substrate delivers requests to port 80. The PORT variable lets you run the
-# agent on another port on your own machine.
+# Substrate delivers requests to port 80, on any network interface. PORT and
+# HOST let you run the agent differently on your own machine.
 PORT = int(os.environ.get("PORT", "80"))
+HOST = os.environ.get("HOST", "0.0.0.0")
 
 # The conversation so far. It lives in this process's memory and nowhere else.
 history = []
@@ -78,4 +79,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"chat agent listening on port {PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

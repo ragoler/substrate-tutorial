@@ -16,13 +16,14 @@
 """The API the page calls: sessions, files, the console, checks, and the tutor."""
 
 import json
+import os
 import stat
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tutor import ai, config, lessons, workspace
-from tutor.app import SESSION_COOKIE, create_app
+from tutor.app import SESSION_HEADER, create_app
 
 TOKEN = "test-token"
 HOST = "127.0.0.1:8765"
@@ -32,7 +33,8 @@ HOST = "127.0.0.1:8765"
 def client():
     app = create_app(TOKEN, {HOST})
     with TestClient(app, base_url=f"http://{HOST}") as test_client:
-        test_client.cookies.set(SESSION_COOKIE, TOKEN)
+        session = test_client.post("/api/session", json={"token": TOKEN}).json()["session"]
+        test_client.headers[SESSION_HEADER] = session
         yield test_client
 
 
@@ -40,28 +42,34 @@ def _events(response):
     return [json.loads(line) for line in response.text.splitlines() if line.strip()]
 
 
-def test_api_needs_the_session_cookie():
+def test_api_needs_a_session_from_the_launch_token():
     app = create_app(TOKEN, {HOST})
     with TestClient(app, base_url=f"http://{HOST}") as anonymous:
         assert anonymous.get("/api/state").status_code == 401
-        assert anonymous.get("/").status_code == 401
-        assert anonymous.get("/?token=wrong").status_code == 401
-        response = anonymous.get(f"/?token={TOKEN}", follow_redirects=False)
-        assert response.status_code == 303
-        assert TOKEN in response.headers["set-cookie"] and "HttpOnly" in response.headers["set-cookie"]
+        assert anonymous.get("/api/state", headers={SESSION_HEADER: TOKEN}).status_code == 401  # the token is not the session
+        assert anonymous.get("/api/state", headers={SESSION_HEADER: b"caf\xe9"}).status_code == 401
+        assert anonymous.post("/api/session", json={"token": "wrong"}).status_code == 401
+        assert anonymous.post("/api/session", json={"token": "caf\u00e9"}).status_code == 401
+        # The page itself is public and holds no secret.
+        page = anonymous.get("/")
+        assert page.status_code == 200 and TOKEN not in page.text and "set-cookie" not in page.headers
+        session = anonymous.post("/api/session", json={"token": TOKEN}).json()["session"]
+        assert session != TOKEN
+        assert anonymous.get("/api/state", headers={SESSION_HEADER: session}).status_code == 200
 
 
 def test_other_hosts_and_origins_are_refused(client):
     assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
     assert client.post("/api/check", json={"step": "x"}, headers={"origin": "http://evil.example"}).status_code == 403
     assert client.get("/api/state", headers={"origin": f"http://{HOST}"}).status_code == 200
+    assert client.get("/api/state", headers={"origin": f"https://{HOST}"}).status_code == 403
 
 
 def test_state_lists_the_chapter_and_hides_keys(client):
     config.save_gemini_api_key("secret-key-value")
     data = client.get("/api/state").json()
     assert len(data["chapter"]["steps"]) == 14
-    assert data["settings"]["has_gemini_key"] is True
+    assert data["model"]["has_gemini_key"] is True and data["model"]["access"] == "api-key"
     assert "secret-key-value" not in json.dumps(data)
 
 
@@ -137,7 +145,7 @@ def test_hints_are_rendered_in_order(client):
 
 def test_settings_save_the_key_privately(client):
     data = client.post("/api/settings", json={"gemini_api_key": " my-gemini-key \n", "tutor_model": "some-model"}).json()
-    assert data["settings"]["has_gemini_key"] and data["settings"]["tutor_model"] == "some-model"
+    assert data["model"]["has_gemini_key"] and data["settings"]["tutor_model"] == "some-model"
     assert data["tutor"]["available"] is True
     assert config.GEMINI_KEY_FILE.read_text() == "my-gemini-key"
     assert stat.S_IMODE(config.GEMINI_KEY_FILE.stat().st_mode) == 0o600
@@ -181,6 +189,49 @@ def test_tutor_sees_the_evidence_and_its_answer_is_escaped(client, monkeypatch):
 def test_tutor_without_a_model_says_how_to_turn_it_on(client):
     response = client.post("/api/tutor/ask", json={"step": "02-write-the-agent", "question": "help"})
     assert response.status_code == 409 and "Gemini API key" in response.json()["detail"]
+
+
+def test_vertex_access_comes_from_settings_or_the_environment(client, monkeypatch):
+    from tutor import modelaccess
+
+    assert client.get("/api/state").json()["model"]["access"] == "api-key"
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+    model = client.get("/api/state").json()["model"]
+    assert model["access"] == "vertex" and "project" in model["missing"]
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "from-env")
+    model = client.get("/api/state").json()["model"]
+    assert model["project"] == "from-env" and model["location"] == "global" and model["missing"] == ""
+    assert client.get("/api/state").json()["tutor"]["available"] is True
+    # Settings win over the environment.
+    saved = client.post("/api/settings", json={"model_access": "api-key", "vertex_project": "from-settings"}).json()
+    assert saved["model"]["access"] == "api-key" and saved["model"]["project"] == "from-settings"
+    assert client.post("/api/settings", json={"model_access": "bogus"}).status_code == 400
+    access = modelaccess.ModelAccess("vertex", "p", "us-central1")
+    assert access.host == "us-central1-aiplatform.googleapis.com"
+    assert access.url("m") == "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent"
+
+
+def test_env_file_wins_over_the_shell(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    path.write_text("# a comment\nGOOGLE_CLOUD_PROJECT=from-file\nexport GOOGLE_CLOUD_LOCATION='us-east1'\nALREADY=file\n\nnot a setting\n")
+    monkeypatch.setenv("ALREADY", "shell")
+    config.load_env_file(path)
+    assert os.environ["GOOGLE_CLOUD_PROJECT"] == "from-file" and os.environ["GOOGLE_CLOUD_LOCATION"] == "us-east1"
+    assert os.environ["ALREADY"] == "file"
+    config.load_env_file(tmp_path / "missing")
+
+
+def test_every_form_of_the_credential_is_redacted(monkeypatch):
+    import base64
+
+    from tutor import environment, modelaccess
+
+    config.save_gemini_api_key("an-api-key-123")
+    config.VERTEX_TOKEN_FILE.write_text("a-vertex-token-456")
+    encoded = base64.b64encode(b"a-vertex-token-456").decode()
+    text = environment.redact(f"key an-api-key-123 token a-vertex-token-456 secret data {encoded}")
+    assert "an-api-key-123" not in text and "a-vertex-token-456" not in text and encoded not in text
+    assert text.count("<redacted>") == 3
 
 
 def test_every_step_page_renders(client):
@@ -229,18 +280,25 @@ def test_openai_compatible_provider_talks_to_a_chat_completions_api():
         server.shutdown()
 
 
-def test_leftover_background_commands_are_stopped_on_the_next_start(client):
-    import os
+def test_leftover_commands_are_stopped_on_the_next_start(client):
+    import subprocess
     import time
 
     from tutor import runner
 
     workspace.write("agent.py", "import time\ntime.sleep(120)\n")
     client.post("/api/run", json={"command": "python3 agent.py"})
-    recorded = json.loads((config.STATE_DIR / "background-jobs.json").read_text())
-    pid = recorded[0]["pid"]
+    record_file = config.STATE_DIR / "background-jobs.json"
+    record = json.loads(record_file.read_text())
+    pid = record["jobs"][0]["pid"]
     os.kill(pid, 0)  # it is running
-    # A new run of the tutorial finds the record and stops the process.
+    # While the tutorial that started it is alive, another start leaves it alone.
+    assert record["owner"] == os.getpid() and runner.reap_orphans() == 0
+    os.kill(pid, 0)
+    # Once that tutorial is gone, the next start stops what it left behind.
+    finished = subprocess.Popen(["true"])
+    finished.wait()
+    record_file.write_text(json.dumps({**record, "owner": finished.pid}))
     assert runner.reap_orphans() == 1
     for _ in range(50):
         try:
@@ -251,6 +309,19 @@ def test_leftover_background_commands_are_stopped_on_the_next_start(client):
     else:
         raise AssertionError("the leftover process is still running")
     assert runner.reap_orphans() == 0
+
+
+def test_a_running_background_command_is_never_forgotten(client, monkeypatch):
+    from tutor import runner
+
+    monkeypatch.setattr(runner.JobManager, "_MAX_FINISHED", 3)
+    workspace.write("agent.py", "import time\ntime.sleep(120)\n")
+    client.post("/api/run", json={"command": "python3 agent.py"})
+    for _ in range(8):
+        client.post("/api/run", json={"command": "ls"})
+    jobs = client.get("/api/jobs").json()["jobs"]
+    assert [job["command"] for job in jobs] == ["python3 agent.py"]
+    assert client.delete(f"/api/jobs/{jobs[0]['id']}").json()["running"] is False
 
 
 def test_curl_reaches_only_this_machine():

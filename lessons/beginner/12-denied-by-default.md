@@ -18,9 +18,9 @@ template with a new name and three blanks.
 Before you fill them in, one fact about Substrate shapes this whole part of
 the course: **an actor cannot reach the network unless you allow it, and
 everything it sends goes through Substrate's egress gateway.** The gateway
-is where rules are enforced. For HTTPS, the gateway opens the connection to
-the real server itself, so the actor sees a certificate signed by the
-gateway, not by Google.
+is where rules are enforced. For the kind of rule you will write, the
+gateway opens the HTTPS connection to the real server itself, so the actor
+sees a certificate signed by the gateway, not by Google.
 
 Your agent must therefore trust the gateway's certificate authority.
 Substrate hands it over as a file, through a `systemInfo` volume, and

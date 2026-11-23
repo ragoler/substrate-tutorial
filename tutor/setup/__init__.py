@@ -25,13 +25,14 @@ import asyncio
 import codecs
 import os
 import shutil
+import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator, Callable
 
 from .. import config
-from ..environment import clean, command_env
+from ..environment import StreamCleaner, command_env
 
 
 @dataclass
@@ -79,15 +80,20 @@ async def run_steps(steps: list[Step]) -> AsyncIterator[dict]:
     """Runs steps in order, yielding events for the page. Stops at the first failure."""
     for number, step in enumerate(steps, start=1):
         yield {"type": "step", "number": number, "total": len(steps), "title": step.title}
-        reason = step.skip() if step.skip else None
+        try:
+            reason = await asyncio.to_thread(step.skip) if step.skip else None
+        except Exception as err:  # a skip test that cannot tell is treated as "do not skip"
+            yield {"type": "out", "data": f"Could not tell whether this step is needed ({err}). Running it.\n"}
+            reason = None
         if reason:
             yield {"type": "out", "data": f"Skipped: {reason}\n"}
             continue
         if step.action:
             try:
                 text = await asyncio.to_thread(step.action)
-            except SetupError as err:
-                yield {"type": "out", "data": f"{err}\n"}
+            except Exception as err:  # SetupError carries a message for the learner; anything else is unexpected
+                message = str(err) if isinstance(err, SetupError) else f"{type(err).__name__}: {err}"
+                yield {"type": "out", "data": f"{message}\n"}
                 yield {"type": "done", "ok": False, "failed": step.title}
                 return
             if text:
@@ -102,28 +108,98 @@ async def run_steps(steps: list[Step]) -> AsyncIterator[dict]:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                # Its own process group, so stopping the step also stops what it started.
+                start_new_session=True,
             )
         except FileNotFoundError:
             yield {"type": "out", "data": f"{step.argv[0]}: command not found\n"}
             yield {"type": "done", "ok": False, "failed": step.title}
             return
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        cleaner = StreamCleaner()
         assert process.stdout
         try:
             while True:
                 data = await process.stdout.read(4096)
                 if not data:
                     break
-                yield {"type": "out", "data": clean(decoder.decode(data))}
+                text = cleaner.feed(decoder.decode(data))
+                if text:
+                    yield {"type": "out", "data": text}
+            rest = cleaner.flush()
+            if rest:
+                yield {"type": "out", "data": rest}
             code = await process.wait()
         finally:
             if process.returncode is None:
-                process.kill()
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
         if code != 0:
             yield {"type": "out", "data": f"\nThis step failed with exit code {code}.\n"}
             yield {"type": "done", "ok": False, "failed": step.title}
             return
     yield {"type": "done", "ok": True}
+
+
+class SetupRun:
+    """One setup or teardown, running in the background.
+
+    It keeps going when the page that started it goes away, and its events
+    can be read again from the start, so a reopened page can pick it up.
+    """
+
+    def __init__(self, kind: str, steps: list[Step]):
+        self.kind = kind
+        self._steps = steps
+        self._events: list[dict] = []
+        self._changed = asyncio.Condition()
+        self._task: asyncio.Task | None = None
+        self.running = False
+
+    def start(self) -> None:
+        self.running = True
+        self._task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        try:
+            async for event in run_steps(self._steps):
+                await self._add(event)
+        except Exception as err:
+            await self._add({"type": "out", "data": f"{type(err).__name__}: {err}\n"})
+            await self._add({"type": "done", "ok": False, "failed": "an unexpected error"})
+        finally:
+            self.running = False
+            async with self._changed:
+                self._changed.notify_all()
+
+    async def _add(self, event: dict) -> None:
+        async with self._changed:
+            self._events.append(event)
+            self._changed.notify_all()
+
+    async def stream(self) -> AsyncIterator[dict]:
+        position = 0
+        while True:
+            async with self._changed:
+                while position >= len(self._events) and self.running:
+                    await self._changed.wait()
+                new = self._events[position:]
+                position = len(self._events)
+                finished = not self.running
+            for event in new:
+                yield event
+            if finished and position >= len(self._events):
+                return
+
+    async def cancel(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
 
 
 def clone_substrate_step() -> Step:

@@ -51,9 +51,16 @@ def preflight() -> list[Preflight]:
 
 
 def _cluster_exists() -> str | None:
+    """Recognizes the tutorial's own kind cluster, and no other cluster the kubeconfig may name."""
     if not config.KUBECONFIG.is_file():
         return None
-    result = subprocess.run(["kubectl", "get", "nodes", "-o", "name"], capture_output=True, text=True, timeout=30, env=command_env())
+    try:
+        result = subprocess.run(
+            ["kubectl", f"--context=kind-{config.KIND_CLUSTER_NAME}", "get", "nodes", "-o", "name"],
+            capture_output=True, text=True, timeout=30, env=command_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return None
     return "the cluster already exists" if result.returncode == 0 and result.stdout.strip() else None
 
 
@@ -91,8 +98,8 @@ def steps() -> list[Step]:
             env=env,
         ),
         build_cli_step(),
-        Step("Remember the cluster's settings", action=save),
         verify_step(),
+        Step("Remember the cluster's settings", action=save),
     ]
 
 

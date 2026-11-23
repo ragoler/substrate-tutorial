@@ -22,6 +22,7 @@ tutor/              the runner: a local web server and the page it serves
   lessons.py        loads chapters and renders lesson text
   workspace.py      the learner's files
   runner.py         the console: an allowlist of commands, run without a shell
+  modelaccess.py    how Gemini is reached: Vertex AI or an API key
   cluster.py        read-only views of the cluster and of local images
   localapp.py       runs the learner's agent locally, and opens actor proxies
   checks/           one function per step that decides whether it is done
@@ -48,8 +49,9 @@ A chapter is a directory under `lessons/`:
   does not list carries over from the step before, so each version of a file
   exists once.
 
-Lesson text and files may use `{{NAME}}` variables, such as `{{REGISTRY}}`.
-`tutor/config.py` defines them. A fenced block marked `console` becomes a
+Lesson text and files may use `{{NAME}}` variables, such as `{{REGISTRY}}`,
+and `{{#if NAME}}` blocks. `tutor/config.py` and `tutor/modelaccess.py`
+define them. A fenced block marked `console` becomes a
 command the learner can click to copy into the console.
 
 Repository files carry a license header. The runner strips it from the copy
@@ -95,12 +97,35 @@ learner gets the authored hints.
 
 The tutor's answer is rendered as markdown with raw HTML escaped.
 
+## Reaching Gemini
+
+`tutor/modelaccess.py` holds the one choice that the tutor and the learner's
+agent share: Vertex AI with the learner's gcloud credentials, or a Gemini API
+key. The choice comes from Settings, or from the environment, which
+`start.sh` fills from a git-ignored `.env` file.
+
+The two differ in host, URL, header, and kind of credential. The model
+lessons take those from variables and `{{#if VERTEX}}` blocks, and the
+checks ask `modelaccess` what to expect, so one set of lessons serves both.
+
+A Vertex AI access token lasts about an hour. The runner fetches a fresh one
+whenever the learner starts the agent locally or makes a Secret from the
+credential file. The last lesson shows the learner how to replace the Secret
+when the token expires, which is also a demonstration of why the credential
+lives outside the actor.
+
 ## The console
 
 The console is not a shell. Each line is split into arguments and started
 directly. Pipes, redirection, and variables are refused with a message that
 says so. Only these run: `kubectl`, a few `docker` subcommands, `curl` to
-localhost, `python3 agent.py`, `ls`, and `cat`.
+localhost with a short list of options, `python3 agent.py`, `ls`, and `cat`.
+`kubectl` flags that choose another cluster are refused.
+
+These rules keep a learner on the path and stop accidents. They are not a
+security boundary. Whoever holds a session can already run code as the
+learner, because the editor writes `agent.py` and the console runs it. The
+boundary is the session, described under Safety.
 
 Commands that keep running, such as `kubectl ate proxy actor`, become
 background jobs with a stop button. The runner stops them when it exits, and
@@ -113,18 +138,36 @@ The page can run commands, so the runner is locked down:
 - It listens on `127.0.0.1` only.
 - It refuses requests whose `Host` or `Origin` is not its own address, which
   blocks DNS rebinding and cross-site requests.
-- Every API call needs a session cookie. The cookie is set by the link the
-  runner prints at startup, which carries a random token.
+- The link printed at startup carries a random launch token in its fragment,
+  which browsers never send to a server. The page trades it for a session
+  secret and sends that in a header with every API call. A header, unlike a
+  cookie, is not sent to other servers on the same machine, such as the
+  learner's agent or an actor proxy.
+- The browser is opened through a private file, so the token is not on a
+  command line that other users could list.
+- `.tutorial/` is readable by the learner only.
+- A content security policy allows scripts and connections to the runner
+  itself and nothing else.
 - File names are checked so the editor cannot read or write outside
-  `workspace/`.
+  `workspace/`, and it does not follow links.
+- The learner's agent listens on this machine only when it runs locally.
+- The model credential is removed from command output and from everything
+  sent to the tutor, also when base64-encoded or split across two reads.
+  Commands do not inherit it from the environment.
 
 The tutorial uses its own kubeconfig under `.tutorial/`, so it never changes
 the learner's current kubectl context. Installer records also stay under
-`.tutorial/`.
+`.tutorial/`. Two things outside that directory do change: a local setup
+creates Docker containers, and a GKE setup adds the new image repository to
+the learner's Docker configuration so that `docker push` works.
 
 ## Cluster setup
 
-Setup is a list of steps, each one command, streamed to the page.
+Setup is a list of steps, each one command, streamed to the page. A setup
+runs in the background, so it continues if the page is closed, and a
+reopened page picks it up. A GKE setup records what it is about to create
+before it creates anything, so a setup that stops partway can still be
+deleted from the page.
 
 - **kind** clones the pinned Substrate release, runs its
   `hack/create-kind-cluster.sh`, and runs `ate-setup deploy ate-system` with

@@ -16,4 +16,4 @@
 #   kubectl ate create egress-policy carol -a {{ATESPACE}} -f egress-policy.yaml
 
 rules:
-# TODO: one https rule whose hostnames list allows the Gemini API.
+# TODO: one https rule whose hostnames list allows {{MODEL_SERVICE}}.

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -28,23 +29,27 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, checks, cluster, config, evidence, lessons, progress, workspace
+from . import ai, checks, cluster, config, evidence, lessons, modelaccess, progress, workspace
 from .ai import Message, TutorError, prompts
 from .config import Settings
 from .runner import JobManager, parse
+from .setup import SetupRun, gke, kind
 from .setup import Step as SetupStep
-from .setup import gke, kind, run_steps
 
-SESSION_COOKIE = "tutor_session"
+SESSION_HEADER = "X-Tutor-Session"
 _CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
-_NOT_SIGNED_IN = """<!doctype html><title>Agent Substrate Tutorial</title>
-<body style="font-family: sans-serif; margin: 4rem">
-<h1>Agent Substrate Tutorial</h1>
-<p>Open the link that <code>./start.sh</code> printed in your terminal. It carries the key for this session.</p>
-</body>"""
+
+
+def _same(supplied: str, expected: str) -> bool:
+    """Compares two secrets in constant time, whatever characters were supplied."""
+    return secrets.compare_digest(supplied.encode(), expected.encode())
+
+
+class SessionRequest(BaseModel):
+    token: str
 
 
 class RunRequest(BaseModel):
@@ -65,13 +70,14 @@ class AskRequest(BaseModel):
 
 
 class SettingsRequest(BaseModel):
+    model_access: str | None = None
+    vertex_project: str | None = None
+    vertex_location: str | None = None
     gemini_api_key: str | None = None
     tutor_provider: str | None = None
     tutor_model: str | None = None
     tutor_base_url: str | None = None
     tutor_api_key: str | None = None
-    tutor_vertex_project: str | None = None
-    tutor_vertex_location: str | None = None
 
 
 class SetupRequest(BaseModel):
@@ -92,23 +98,34 @@ def _ndjson(events: AsyncIterator[dict]) -> StreamingResponse:
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 
-def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) -> FastAPI:
-    """Builds the application. allowed_hosts lists the Host header values to accept."""
-    token = token or secrets.token_urlsafe(24)
+def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None = None) -> FastAPI:
+    """Builds the application.
+
+    launch_token is the secret in the link the runner prints. The page trades
+    it for a session secret, which it then sends in a header with every call.
+    A header, unlike a cookie, is not sent to other servers on this machine,
+    such as the learner's agent or an actor proxy. allowed_hosts lists the
+    Host header values to accept.
+    """
+    launch_token = launch_token or secrets.token_urlsafe(24)
+    session = secrets.token_urlsafe(32)
     chapter = lessons.load_chapter()
     jobs = JobManager()
     check_lock = asyncio.Lock()
-    setup_lock = asyncio.Lock()
     last_results: dict[str, list[dict]] = {}
     conversations: dict[str, list[Message]] = {}
+    setup: dict[str, SetupRun | None] = {"run": None}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
+        if setup["run"]:
+            await setup["run"].cancel()
         await jobs.stop_all()
 
     app = FastAPI(title="Agent Substrate Tutorial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    app.state.token = token
+    app.state.launch_token = launch_token
+    app.state.session = session
     app.state.jobs = jobs
 
     @app.middleware("http")
@@ -118,11 +135,11 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         if allowed_hosts is not None and host not in allowed_hosts:
             return JSONResponse({"detail": "unexpected Host header"}, status_code=403)
         origin = request.headers.get("origin")
-        if origin and allowed_hosts is not None and origin.split("://", 1)[-1] not in allowed_hosts:
+        if origin and allowed_hosts is not None and origin not in {f"http://{name}" for name in allowed_hosts}:
             return JSONResponse({"detail": "unexpected Origin header"}, status_code=403)
-        if request.url.path.startswith("/api/"):
-            supplied = request.cookies.get(SESSION_COOKIE, "")
-            if not secrets.compare_digest(supplied, token):
+        path = request.url.path
+        if path.startswith("/api/") and path != "/api/session":
+            if not _same(request.headers.get(SESSION_HEADER, ""), session):
                 return JSONResponse({"detail": "not signed in"}, status_code=401)
         response = await call_next(request)
         # The page loads nothing from other sites and runs no inline script.
@@ -133,16 +150,15 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         return response
 
     @app.get("/")
-    async def index(request: Request, token: str = ""):
-        if token:
-            if not secrets.compare_digest(token, app.state.token):
-                return HTMLResponse(_NOT_SIGNED_IN, status_code=401)
-            response = RedirectResponse("/", status_code=303)
-            response.set_cookie(SESSION_COOKIE, app.state.token, httponly=True, samesite="strict")
-            return response
-        if not secrets.compare_digest(request.cookies.get(SESSION_COOKIE, ""), app.state.token):
-            return HTMLResponse(_NOT_SIGNED_IN, status_code=401)
+    async def index():
+        # The page holds no secrets. It can do nothing until it has a session.
         return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/session")
+    async def open_session(body: SessionRequest):
+        if not _same(body.token, launch_token):
+            raise HTTPException(401, "That link is not valid for this run of the tutorial.")
+        return {"session": session}
 
     app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
 
@@ -152,6 +168,14 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         registry = settings.registry or config.KIND_REGISTRY
         images = {tag: cluster.pushed_image(tag, registry) or "" for tag in ("v1", "v2")} if settings.cluster else {}
         return config.lesson_variables(settings, images)
+
+    async def refresh_credential_file(settings: Settings) -> str:
+        """Brings the file a Secret is made from up to date. Returns an error message, or nothing."""
+        try:
+            await asyncio.to_thread(modelaccess.write_credential_file, modelaccess.resolve(settings))
+        except modelaccess.ModelAccessError as err:
+            return str(err)
+        return ""
 
     def step_or_404(step_id: str) -> lessons.Step:
         try:
@@ -163,6 +187,7 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
     async def state():
         settings = Settings.load()
         saved = progress.load()
+        access = modelaccess.resolve(settings)
         return {
             "cluster": {
                 "mode": settings.cluster,
@@ -171,6 +196,10 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
                 "gke_project": settings.gke_project,
                 "gke_location": settings.gke_location,
                 "gke_cluster": settings.gke_cluster,
+            },
+            "setup": {
+                "running": bool(setup["run"] and setup["run"].running),
+                "kind": setup["run"].kind if setup["run"] else "",
             },
             "substrate_version": config.SUBSTRATE_VERSION,
             "chapter": {
@@ -189,14 +218,24 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
             },
             "current": saved.get("current") or chapter.steps[0].id,
             "tutor": ai.status(settings),
-            "settings": {
+            # How Gemini is reached, by the tutor and by the learner's agent.
+            "model": {
+                "access": access.mode,
+                "project": access.project,
+                "location": access.location,
                 "has_gemini_key": bool(config.gemini_api_key()),
+                "missing": modelaccess.missing(access),
+            },
+            "settings": {
                 "tutor_provider": settings.tutor_provider,
                 "tutor_model": settings.tutor_model,
                 "tutor_base_url": settings.tutor_base_url,
-                "tutor_vertex_project": settings.tutor_vertex_project,
-                "tutor_vertex_location": settings.tutor_vertex_location,
-                "has_tutor_key": bool(ai.openai_key()),
+                "has_tutor_key": bool(config.tutor_api_key()),
+            },
+            "defaults": {
+                "gke_project": os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
+                "gke_zone": config.DEFAULT_GKE_ZONE,
+                "gke_cluster": gke.DEFAULT_CLUSTER,
             },
         }
 
@@ -206,16 +245,16 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         if body.gemini_api_key is not None and body.gemini_api_key.strip():
             config.save_gemini_api_key(body.gemini_api_key)
         if body.tutor_api_key is not None and body.tutor_api_key.strip():
-            config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-            path = ai.tutor_key_file()
-            path.touch(mode=0o600, exist_ok=True)
-            path.chmod(0o600)
-            path.write_text(body.tutor_api_key.strip())
+            config.save_tutor_api_key(body.tutor_api_key)
         if body.tutor_provider is not None:
             if body.tutor_provider not in ("gemini", "openai-compatible", "none"):
                 raise HTTPException(400, "unknown tutor provider")
             settings.tutor_provider = body.tutor_provider
-        for name in ("tutor_model", "tutor_base_url", "tutor_vertex_project", "tutor_vertex_location"):
+        if body.model_access is not None:
+            if body.model_access not in (modelaccess.VERTEX, modelaccess.API_KEY):
+                raise HTTPException(400, "unknown model access")
+            settings.model_access = body.model_access
+        for name in ("tutor_model", "tutor_base_url", "vertex_project", "vertex_location"):
             value = getattr(body, name)
             if value is not None:
                 setattr(settings, name, value.strip())
@@ -236,6 +275,8 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
             if content is not None:
                 workspace.ensure(name, content)
         progress.set_current(step.id)
+        if "CREDENTIAL_FILE" in lessons.variable_names(step.body):
+            await refresh_credential_file(settings)
         entry = progress.load()["steps"].get(step.id, {})
         return {
             "id": step.id,
@@ -309,8 +350,15 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
 
     @app.post("/api/run")
     async def run_command(body: RunRequest):
+        settings = Settings.load()
+        credential_file = modelaccess.resolve(settings).credential_file.name
+        if credential_file in body.command:
+            # A Secret is about to be made from the file. For Vertex AI that needs a fresh token.
+            problem = await refresh_credential_file(settings)
+            if problem:
+                raise HTTPException(400, problem)
         try:
-            command = parse(body.command)
+            command = await asyncio.to_thread(parse, body.command)
             job = await jobs.start(command)
         except ValueError as err:
             raise HTTPException(400, str(err)) from None
@@ -415,6 +463,14 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         found = await asyncio.to_thread(kind.preflight if mode == "kind" else gke.preflight)
         return {"checks": [vars(check) for check in found], "ok": all(check.ok for check in found)}
 
+    def start_setup(kind_: str, steps: list[SetupStep]) -> StreamingResponse:
+        current = setup["run"]
+        if current and current.running:
+            raise HTTPException(409, "A setup is already running.")
+        setup["run"] = run = SetupRun(kind_, steps)
+        run.start()
+        return _ndjson(run.stream())
+
     @app.post("/api/setup/run")
     async def setup_run(body: SetupRequest):
         try:
@@ -428,15 +484,14 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
                 raise HTTPException(400, "unknown setup mode")
         except ValueError as err:
             raise HTTPException(400, str(err)) from None
-        if setup_lock.locked():
-            raise HTTPException(409, "A setup is already running.")
+        return start_setup("setup", steps)
 
-        async def events() -> AsyncIterator[dict]:
-            async with setup_lock:
-                async for event in run_steps(steps):
-                    yield event
-
-        return _ndjson(events())
+    @app.get("/api/setup/events")
+    async def setup_events():
+        """Replays the current or latest setup run from its beginning, then follows it."""
+        if not setup["run"]:
+            raise HTTPException(404, "No setup has run.")
+        return _ndjson(setup["run"].stream())
 
     @app.post("/api/setup/teardown")
     async def setup_teardown():
@@ -444,14 +499,13 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
         settings = Settings.load()
         if settings.cluster == "kind":
             steps = kind.teardown_steps()
-        elif settings.cluster == "gke":
+        elif settings.cluster == "gke" or (not settings.cluster and settings.gke_cluster):
+            # Also covers a GKE setup that stopped partway and left resources behind.
             steps = gke.teardown_steps(settings.gke_project, settings.gke_location, settings.gke_cluster)
         elif settings.cluster == "existing":
             steps = []
         else:
             raise HTTPException(409, "There is no cluster to delete.")
-        if setup_lock.locked():
-            raise HTTPException(409, "A setup is already running.")
 
         def forget() -> str:
             current = Settings.load()
@@ -462,14 +516,8 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
             return "The tutorial no longer points at a cluster. Your files and progress are kept."
 
         steps.append(SetupStep("Forget the cluster", action=forget))
-
-        async def events() -> AsyncIterator[dict]:
-            async with setup_lock:
-                await jobs.stop_all()
-                async for event in run_steps(steps):
-                    yield event
-
-        return _ndjson(events())
+        await jobs.stop_all()
+        return start_setup("teardown", steps)
 
     return app
 

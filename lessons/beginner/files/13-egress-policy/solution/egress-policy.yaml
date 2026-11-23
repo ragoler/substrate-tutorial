@@ -17,4 +17,4 @@
 
 rules:
 - https:
-    hostnames: ["{{GEMINI_API_HOST}}"]
+    hostnames: ["{{MODEL_HOST}}"]

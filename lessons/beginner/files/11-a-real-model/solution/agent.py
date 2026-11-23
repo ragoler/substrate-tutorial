@@ -20,19 +20,20 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# Substrate delivers requests to port 80. The PORT variable lets you run the
-# agent on another port on your own machine.
+# Substrate delivers requests to port 80, on any network interface. PORT and
+# HOST let you run the agent differently on your own machine.
 PORT = int(os.environ.get("PORT", "80"))
+HOST = os.environ.get("HOST", "0.0.0.0")
 
 MODEL = "{{GEMINI_MODEL}}"
-# MODEL_URL can be overridden for tests. Normally it is the real Gemini API.
+# MODEL_URL can be overridden for tests. Normally it is {{MODEL_SERVICE}}.
 MODEL_URL = os.environ.get(
     "MODEL_URL",
-    f"https://{{GEMINI_API_HOST}}/v1beta/models/{MODEL}:generateContent",
+    f"{{MODEL_URL_FSTRING}}",
 )
-# On your own machine the key comes from the environment. On Substrate there
-# is no key in the actor: the egress gateway replaces the placeholder.
-API_KEY = os.environ.get("GEMINI_API_KEY", "placeholder")
+# On your own machine the {{CREDENTIAL}} comes from the environment. On Substrate
+# there is none in the actor: the egress gateway replaces the placeholder.
+CREDENTIAL = os.environ.get("{{CREDENTIAL_ENV}}", "placeholder")
 
 # The conversation so far. It lives in this process's memory and nowhere else.
 history = []
@@ -48,7 +49,7 @@ def call_model(contents):
     request = urllib.request.Request(
         MODEL_URL,
         data=json.dumps({"contents": contents}).encode(),
-        headers={"Content-Type": "application/json", "x-goog-api-key": API_KEY},
+        headers={"Content-Type": "application/json", {{AUTH_HEADER_PY}}},
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -114,4 +115,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"chat agent listening on port {PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

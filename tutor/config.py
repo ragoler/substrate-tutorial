@@ -38,6 +38,11 @@ PROGRESS_FILE = STATE_DIR / "progress.json"
 # The learner's Gemini API key, kept out of settings.json so it is never sent
 # to the page or the tutor model.
 GEMINI_KEY_FILE = STATE_DIR / "gemini-api-key"
+# A short-lived Vertex AI access token, refreshed whenever a Secret is made from it.
+VERTEX_TOKEN_FILE = STATE_DIR / "vertex-access-token"
+# The key for an OpenAI-compatible tutor service.
+TUTOR_KEY_FILE = STATE_DIR / "tutor-api-key"
+ENV_FILE = REPO_ROOT / ".env"
 
 # The Substrate release the lessons are written and tested against.
 SUBSTRATE_REPO = "https://github.com/agent-substrate/substrate.git"
@@ -52,13 +57,14 @@ KIND_REGISTRY = "localhost:5001"
 # Model the tutor and the learner's agent use unless configured otherwise.
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_HOST = "generativelanguage.googleapis.com"
+DEFAULT_GKE_ZONE = "us-west1-c"
 
 # Names the lessons ask the learner to use. Checks look for exactly these.
 ATESPACE = "tutorial"
 WORKER_NAMESPACE = "tutorial-workers"
 SECRET_NAMESPACE = "tutorial-secrets"
-SECRET_NAME = "gemini-api"
-SECRET_KEY = "api-key"
+SECRET_NAME = "gemini"
+SECRET_KEY = "credential"
 POOL_NAME = "chat-agents"
 POOL_LABEL_KEY = "workload"
 POOL_LABEL_VALUE = "chat-agent"
@@ -83,26 +89,27 @@ class Settings:
     platform: str = ""
     # Worker image for the WorkerPool, pinned by digest.
     worker_image: str = ""
-    # kubectl context to use; empty means the kubeconfig's current context.
-    kube_context: str = ""
     # GKE details, used by setup and teardown.
     gke_project: str = ""
     gke_location: str = ""
     gke_cluster: str = ""
+    # How Gemini is reached: "vertex", "api-key", or empty to follow the environment.
+    model_access: str = ""
+    vertex_project: str = ""
+    vertex_location: str = ""
     # Tutor model: "gemini", "openai-compatible", or "none".
     tutor_provider: str = "gemini"
     tutor_model: str = DEFAULT_GEMINI_MODEL
     # Base URL for the openai-compatible provider.
     tutor_base_url: str = ""
-    # Use Vertex AI with Application Default Credentials instead of an API key.
-    tutor_vertex_project: str = ""
-    tutor_vertex_location: str = "global"
 
     @classmethod
     def load(cls) -> "Settings":
         try:
             raw = json.loads(SETTINGS_FILE.read_text())
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError):
+            return cls()
+        if not isinstance(raw, dict):
             return cls()
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in raw.items() if k in known})
@@ -130,13 +137,32 @@ def gemini_api_key() -> str:
     return os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
 
 
-def save_gemini_api_key(key: str) -> None:
+def _write_private(path: Path, text: str) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    GEMINI_KEY_FILE.touch(mode=0o600, exist_ok=True)
-    GEMINI_KEY_FILE.chmod(0o600)
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
+    path.write_text(text)
+
+
+def tutor_api_key() -> str:
+    """The key for an OpenAI-compatible tutor service, saved or from the environment."""
+    try:
+        key = TUTOR_KEY_FILE.read_text().strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    return os.environ.get("TUTOR_API_KEY", "")
+
+
+def save_tutor_api_key(key: str) -> None:
+    _write_private(TUTOR_KEY_FILE, key.strip())
+
+
+def save_gemini_api_key(key: str) -> None:
     # No trailing newline: the file is loaded into a Secret as it is, and the
     # gateway sends the Secret's value as an HTTP header.
-    GEMINI_KEY_FILE.write_text(key.strip())
+    _write_private(GEMINI_KEY_FILE, key.strip())
 
 
 def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -> dict[str, str]:
@@ -145,6 +171,8 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
     images maps a tag such as "v1" to the digest name of the learner's pushed
     image, when it is known.
     """
+    from . import modelaccess  # imported here: modelaccess imports this module
+
     registry = settings.registry or KIND_REGISTRY
     images = images or {}
     unknown = f"{registry}/{IMAGE_NAME}@sha256:<the digest of your image>"
@@ -155,8 +183,6 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
         "PLATFORM": settings.platform or host_platform(),
         "WORKER_IMAGE": settings.worker_image or f"{SUBSTRATE_IMAGE_REPO}/ateworker-gvisor:{SUBSTRATE_VERSION}",
         "SUBSTRATE_VERSION": SUBSTRATE_VERSION,
-        "GEMINI_MODEL": DEFAULT_GEMINI_MODEL,
-        "GEMINI_API_HOST": GEMINI_API_HOST,
         "ATESPACE": ATESPACE,
         "WORKER_NAMESPACE": WORKER_NAMESPACE,
         "SECRET_NAMESPACE": SECRET_NAMESPACE,
@@ -171,6 +197,28 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
         "TRUST_BUNDLE_DIR": TRUST_BUNDLE_DIR,
         "TRUST_BUNDLE_FILE": TRUST_BUNDLE_FILE,
         "LOCAL_AGENT_PORT": str(LOCAL_AGENT_PORT),
-        # Path of the saved key relative to the workspace, for --from-file.
-        "GEMINI_KEY_FILE": os.path.relpath(GEMINI_KEY_FILE, WORKSPACE_DIR),
+        **modelaccess.lesson_variables(modelaccess.resolve(settings), settings.tutor_model or DEFAULT_GEMINI_MODEL),
     }
+
+
+def load_env_file(path: Path | None = None) -> None:
+    """Reads KEY=VALUE lines from .env into the environment.
+
+    The file is written for the tutorial, so it wins over a variable of the
+    same name that the shell happens to carry.
+    """
+    path = path or ENV_FILE
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ[name] = value

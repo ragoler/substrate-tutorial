@@ -24,6 +24,9 @@ const state = {
   step: null,
   tutor: { available: false },
   settings: {},
+  model: {},
+  setup: {},
+  defaults: {},
   cluster: {},
   openFile: null,
   hintsShown: 0,
@@ -34,13 +37,46 @@ const state = {
 
 // API -------------------------------------------------------------------------
 
+const SESSION_KEY = "tutor-session";
+let session = sessionStorage.getItem(SESSION_KEY) || "";
+
+// Trades the launch token in the link's fragment for a session secret.
+async function openSession() {
+  const match = location.hash.match(/token=([^&]+)/);
+  if (match) {
+    history.replaceState(null, "", location.pathname);
+    const response = await fetch("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: decodeURIComponent(match[1]) }),
+    });
+    if (response.ok) {
+      session = (await response.json()).session;
+      sessionStorage.setItem(SESSION_KEY, session);
+    }
+  }
+  return Boolean(session);
+}
+
+function showSignedOut(detail) {
+  sessionStorage.removeItem(SESSION_KEY);
+  session = "";
+  document.querySelector("main").hidden = true;
+  $("signed-out").hidden = false;
+  $("signed-out-detail").textContent = detail || "";
+}
+
 async function api(path, options = {}) {
-  const init = { method: options.method || "GET", headers: {} };
+  const init = { method: options.method || "GET", headers: { "X-Tutor-Session": session } };
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
   const response = await fetch(path, init);
+  if (response.status === 401) {
+    showSignedOut("This page is from an earlier run of the tutorial.");
+    throw new Error("not signed in");
+  }
   if (!response.ok) {
     let detail = response.statusText;
     try {
@@ -121,12 +157,17 @@ function scheduleSave() {
   $("save-status").textContent = "Saving...";
   clearTimeout(saveTimer);
   const name = state.openFile;
-  saveTimer = setTimeout(() => { pendingSave = save(name); }, 400);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    pendingSave = save(name);
+  }, 400);
 }
 
 async function save(name) {
+  const doc = documents.get(name);
+  if (!doc) return;
   try {
-    await api(`/api/files/${encodeURIComponent(name)}`, { method: "PUT", body: { content: documents.get(name).getValue() } });
+    await api(`/api/files/${encodeURIComponent(name)}`, { method: "PUT", body: { content: doc.getValue() } });
     $("save-status").textContent = `${name} saved`;
   } catch (err) {
     $("save-status").textContent = `Could not save ${name}: ${err.message}`;
@@ -253,6 +294,7 @@ async function loadStep(id) {
   $("prev-button").disabled = !step.previous;
   $("next-button").disabled = !step.next;
   $("hint-button").hidden = step.hints === 0;
+  $("hint-button").disabled = false;
   $("hint-button").textContent = "Hint";
   $("solution-button").hidden = !(step.files.length && (step.passed || step.attempts >= 2));
   $("reset-button").hidden = step.files.length === 0;
@@ -400,22 +442,25 @@ async function checkWork() {
   const button = $("check-button");
   button.disabled = true;
   button.textContent = "Checking...";
+  const checked = state.step.id;
   try {
     await flushSave();
-    const result = await api("/api/check", { method: "POST", body: { step: state.step.id } });
+    const result = await api("/api/check", { method: "POST", body: { step: checked } });
+    const outline = state.steps.find((s) => s.id === checked);
+    if (outline && result.passed) outline.passed = true;
+    renderOutline();
+    if (state.step.id !== checked) return; // the learner moved on while the check ran
     state.step.passed = state.step.passed || result.passed;
     state.step.attempts = result.attempts;
     renderResults(result.results, result.passed);
-    const outline = state.steps.find((s) => s.id === state.step.id);
-    if (outline && result.passed) outline.passed = true;
-    renderOutline();
     $("solution-button").hidden = !(state.step.files.length && (state.step.passed || result.attempts >= 2));
     if (state.tutor.available) {
-      tutorRequest("/api/tutor/feedback", { step: state.step.id });
+      tutorRequest("/api/tutor/feedback", { step: checked });
     } else if (!result.passed && state.step.hints > state.hintsShown) {
       tutorNotice("Stuck? Press Hint for a nudge.");
     }
   } catch (err) {
+    if (state.step.id !== checked) return;
     renderResults([{ label: "The check could not run", ok: false, detail: err.message }], false);
     if (/cluster/i.test(err.message)) openSetup();
   } finally {
@@ -465,6 +510,10 @@ function tutorMessage(kind, who, html) {
   if (who) message.append(element("div", "who", who));
   const body = element("div");
   body.innerHTML = html; // rendered by the server with raw HTML escaped
+  for (const link of body.querySelectorAll("a[href]")) {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
   message.append(body);
   messages.append(message);
   messages.scrollTop = messages.scrollHeight;
@@ -484,10 +533,10 @@ async function tutorRequest(path, body) {
   try {
     const answer = await api(path, { method: "POST", body });
     waiting.remove();
-    tutorMessage("tutor", "Tutor", answer.html);
+    if (state.step.id === body.step) tutorMessage("tutor", "Tutor", answer.html);
   } catch (err) {
     waiting.remove();
-    tutorNotice(`The tutor could not answer: ${err.message}`, "error");
+    if (state.step.id === body.step) tutorNotice(`The tutor could not answer: ${err.message}`, "error");
   }
 }
 
@@ -544,14 +593,23 @@ function openSetup() {
   const dialog = $("setup-dialog");
   if (dialog.open) return;
   $("setup-log").hidden = true;
-  $("setup-status").textContent = state.cluster.mode ? `Current cluster: ${describeCluster()}` : "";
-  $("setup-delete").hidden = !state.cluster.mode;
+  $("setup-status").textContent = state.cluster.mode ? `Current cluster: ${describeCluster()}`
+    : (state.cluster.gke_cluster ? `An unfinished GKE setup left cluster ${state.cluster.gke_cluster} behind.` : "");
+  $("setup-delete").hidden = !canDeleteCluster();
+  for (const [id, value] of [["gke-project", state.defaults.gke_project], ["gke-location", state.defaults.gke_zone], ["gke-cluster", state.defaults.gke_cluster]]) {
+    if (!$(id).value) $(id).value = value || "";
+  }
   dialog.showModal();
+  if (state.setup.running) {
+    // A setup is still going from before the page was reopened. Pick it up.
+    followSetup(() => api("/api/setup/events", { raw: true }), state.setup.kind === "teardown" ? "The cluster is gone." : "Your cluster is ready.");
+    return;
+  }
   refreshPreflight();
 }
 
-// Streams a setup or teardown run into the dialog's log. Returns whether it succeeded.
-async function streamSetup(path, body, doneText) {
+// Shows a setup or teardown run in the dialog's log as its events arrive. Returns whether it succeeded.
+async function followSetup(request, doneText) {
   const log = $("setup-log");
   log.hidden = false;
   log.replaceChildren();
@@ -560,7 +618,7 @@ async function streamSetup(path, body, doneText) {
   $("setup-status").textContent = "Working...";
   let ok = false;
   try {
-    const response = await api(path, { method: "POST", body, raw: true });
+    const response = await request();
     await readEvents(response, (event) => {
       if (event.type === "step") {
         log.append(element("span", "step", `\n[${event.number}/${event.total}] ${event.title}\n`));
@@ -579,16 +637,22 @@ async function streamSetup(path, body, doneText) {
   $("setup-start").disabled = false;
   $("setup-delete").disabled = false;
   await refreshState();
-  $("setup-delete").hidden = !state.cluster.mode;
+  $("setup-delete").hidden = !canDeleteCluster();
   return ok;
 }
 
+// A cluster the tutorial knows about, including a GKE setup that stopped partway.
+function canDeleteCluster() {
+  return Boolean(state.cluster.mode || state.cluster.gke_cluster);
+}
+
 async function deleteCluster() {
+  const name = describeCluster() || `GKE ${state.cluster.gke_cluster}`;
   const what = state.cluster.mode === "existing"
     ? "Stop using this cluster? Nothing on the cluster is deleted."
-    : `Delete the cluster ${describeCluster()} and everything on it?`;
+    : `Delete the cluster ${name} and everything on it?`;
   if (!confirm(what)) return;
-  await streamSetup("/api/setup/teardown", {}, "The cluster is gone.");
+  await followSetup(() => api("/api/setup/teardown", { method: "POST", body: {}, raw: true }), "The cluster is gone.");
   refreshPreflight();
 }
 
@@ -604,7 +668,7 @@ async function startSetup() {
     platform: $("existing-platform").value,
   };
   if (mode === "gke" && !confirm("This creates billable resources in your Google Cloud project. Continue?")) return;
-  const ok = await streamSetup("/api/setup/run", body, "Your cluster is ready.");
+  const ok = await followSetup(() => api("/api/setup/run", { method: "POST", body, raw: true }), "Your cluster is ready.");
   if (ok) $("setup-start").textContent = "Set up again";
 }
 
@@ -618,26 +682,32 @@ function describeCluster() {
 
 // Settings --------------------------------------------------------------------
 
+function modelAccess() {
+  return document.querySelector("input[name='model-access']:checked").value;
+}
+
 function openSettings() {
   const s = state.settings;
+  const model = state.model;
+  document.querySelector(`input[name='model-access'][value='${model.access}']`).checked = true;
+  $("set-vertex-project").value = model.project;
+  $("set-vertex-location").value = model.location;
   $("set-gemini-key").value = "";
   $("set-tutor-key").value = "";
-  $("set-gemini-status").textContent = s.has_gemini_key ? "A key is saved." : "No key saved yet.";
+  $("set-gemini-status").textContent = model.has_gemini_key ? "A key is saved." : "No key saved yet.";
   $("set-tutor-key-status").textContent = s.has_tutor_key ? "A key is saved." : "";
   $("set-provider").value = s.tutor_provider;
   $("set-model").value = s.tutor_model;
   $("set-base-url").value = s.tutor_base_url;
-  $("set-vertex-project").value = s.tutor_vertex_project;
-  $("set-vertex-location").value = s.tutor_vertex_location;
-  $("settings-status").textContent = "";
-  toggleProviderFields();
+  $("settings-status").textContent = model.missing;
+  toggleSettingsFields();
   $("settings-dialog").showModal();
 }
 
-function toggleProviderFields() {
-  const provider = $("set-provider").value;
-  $("set-gemini-fields").hidden = provider !== "gemini";
-  $("set-openai-fields").hidden = provider !== "openai-compatible";
+function toggleSettingsFields() {
+  $("set-vertex-fields").hidden = modelAccess() !== "vertex";
+  $("set-key-fields").hidden = modelAccess() !== "api-key";
+  $("set-openai-fields").hidden = $("set-provider").value !== "openai-compatible";
 }
 
 async function saveSettings() {
@@ -645,16 +715,19 @@ async function saveSettings() {
     applyState(await api("/api/settings", {
       method: "POST",
       body: {
+        model_access: modelAccess(),
+        vertex_project: $("set-vertex-project").value,
+        vertex_location: $("set-vertex-location").value,
         gemini_api_key: $("set-gemini-key").value,
         tutor_api_key: $("set-tutor-key").value,
         tutor_provider: $("set-provider").value,
         tutor_model: $("set-model").value,
         tutor_base_url: $("set-base-url").value,
-        tutor_vertex_project: $("set-vertex-project").value,
-        tutor_vertex_location: $("set-vertex-location").value,
       },
     }));
     $("settings-dialog").close();
+    // The lesson text names the model service, so show it again.
+    if (state.step) await loadStep(state.step.id);
   } catch (err) {
     $("settings-status").textContent = err.message;
   }
@@ -666,6 +739,9 @@ function applyState(data) {
   state.steps = data.chapter.steps;
   state.tutor = data.tutor;
   state.settings = data.settings;
+  state.model = data.model;
+  state.setup = data.setup;
+  state.defaults = data.defaults;
   state.cluster = data.cluster;
   $("substrate-version").textContent = data.substrate_version;
   const badge = $("cluster-badge");
@@ -691,7 +767,8 @@ $("cluster-badge").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);
 $("settings-save").addEventListener("click", saveSettings);
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
-$("set-provider").addEventListener("change", toggleProviderFields);
+$("set-provider").addEventListener("change", toggleSettingsFields);
+for (const radio of document.querySelectorAll("input[name='model-access']")) radio.addEventListener("change", toggleSettingsFields);
 $("setup-start").addEventListener("click", startSetup);
 $("setup-delete").addEventListener("click", deleteCluster);
 $("setup-close").addEventListener("click", () => $("setup-dialog").close());
@@ -699,8 +776,17 @@ $("solution-close").addEventListener("click", () => $("solution-dialog").close()
 for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio.addEventListener("change", refreshPreflight);
 
 (async function start() {
-  const data = await refreshState();
-  await loadStep(data.current);
-  refreshJobs();
-  setInterval(refreshJobs, 4000);
+  try {
+    if (!(await openSession())) {
+      showSignedOut();
+      return;
+    }
+    const data = await refreshState();
+    await loadStep(data.current);
+    if (data.setup.running) openSetup();
+    refreshJobs();
+    setInterval(refreshJobs, 4000);
+  } catch (err) {
+    if (session) showSignedOut(`The page could not start: ${err.message}`);
+  }
 })();

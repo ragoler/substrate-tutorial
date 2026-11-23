@@ -36,9 +36,9 @@ def pushed_images(monkeypatch):
     monkeypatch.setattr(cluster, "pushed_image", lambda tag, registry: f"{registry}/{config.IMAGE_NAME}@sha256:{tag}")
 
 
-def _put(chapter, step_id, kind):
+def _put(chapter, step_id, kind, settings=None):
     step = chapter.step(step_id)
-    variables = config.lesson_variables(config.Settings())
+    variables = config.lesson_variables(settings or config.Settings())
     workspace.write("agent.py", lessons.learner_file(chapter, step.index, "agent.py", kind, variables))
     return step
 
@@ -48,6 +48,23 @@ def test_solution_passes(chapter, pushed_images, step_id):
     step = _put(chapter, step_id, "solution")
     results = checks.run(step.check, config.Settings())
     assert results.passed, [r for r in results if not r.ok]
+
+
+def test_model_step_follows_the_access_method(chapter, pushed_images):
+    vertex = config.Settings(model_access="vertex", vertex_project="a-project")
+    key = config.Settings(model_access="api-key")
+    # The Vertex solution passes the Vertex check and sends a bearer token.
+    step = _put(chapter, "11-a-real-model", "solution", vertex)
+    source = workspace.read("agent.py")
+    assert "aiplatform.googleapis.com/v1/projects/a-project/" in source and "VERTEX_ACCESS_TOKEN" in source
+    results = checks.run(step.check, vertex)
+    assert results.passed, [r for r in results if not r.ok]
+    assert any("'Bearer placeholder'" in r.label for r in results)
+    # The same file does not satisfy the API key check, and the other way around.
+    assert not checks.run(step.check, key).passed
+    _put(chapter, "11-a-real-model", "solution", key)
+    assert checks.run(step.check, key).passed
+    assert not checks.run(step.check, vertex).passed
 
 
 @pytest.mark.parametrize("step_id", LOCAL_STEPS)

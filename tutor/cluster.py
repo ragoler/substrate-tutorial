@@ -133,8 +133,12 @@ def actor_logs(name: str, atespace: str = config.ATESPACE, lines: int = 40) -> s
     return redact("\n".join(messages[-lines:]))
 
 
-def pushed_image(tag: str, registry: str) -> str | None:
-    """The digest-pinned reference of the learner's image, once it is built and pushed."""
+# Digest names already seen in the registry. A digest never changes, so a hit stays true.
+_in_registry: set[str] = set()
+
+
+def local_image(tag: str, registry: str) -> str | None:
+    """The digest name Docker has for the learner's image, whether or not it is pushed."""
     repository = f"{registry}/{config.IMAGE_NAME}"
     result = run(["docker", "inspect", "--format", "{{json .RepoDigests}}", f"{repository}:{tag}"])
     if result.returncode != 0:
@@ -144,3 +148,18 @@ def pushed_image(tag: str, registry: str) -> str | None:
     except json.JSONDecodeError:
         return None
     return next((d for d in digests if d.startswith(repository + "@sha256:")), None)
+
+
+def pushed_image(tag: str, registry: str) -> str | None:
+    """The digest-pinned reference of the learner's image, once the registry has it.
+
+    Docker can report a digest name right after a build, so the registry is asked too.
+    """
+    image = local_image(tag, registry)
+    if not image:
+        return None
+    if image not in _in_registry:
+        if run(["docker", "buildx", "imagetools", "inspect", image], timeout=60).returncode != 0:
+            return None
+        _in_registry.add(image)
+    return image

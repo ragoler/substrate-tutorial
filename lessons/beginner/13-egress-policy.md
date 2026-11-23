@@ -5,7 +5,7 @@ summary: Allow the agent to reach the model's API, and nothing else.
 files: [egress-policy.yaml]
 check: egress_policy
 hints:
-  - "The rule is an `https` entry whose `hostnames` list contains `{{GEMINI_API_HOST}}`."
+  - "The rule is an `https` entry whose `hostnames` list contains `{{MODEL_HOST}}`."
   - "Create it with `kubectl ate create egress-policy carol -a {{ATESPACE}} -f egress-policy.yaml`. The policy belongs to one actor."
   - "A new policy takes about five seconds to apply. If the reply still says the name cannot be resolved, send the message again."
 ---
@@ -23,7 +23,7 @@ up to trust the gateway for exactly this.
 ## Your turn
 
 `egress-policy.yaml` is open in the editor. Write one rule that allows HTTPS
-to the Gemini API, `{{GEMINI_API_HOST}}`.
+to {{MODEL_SERVICE}}, whose host is `{{MODEL_HOST}}`.
 
 Give the policy to Carol:
 
@@ -46,12 +46,12 @@ curl -X POST localhost:8002/chat -d '{"message": "My name is Ada. Say hello."}'
 ## A better failure
 
 The error changed. The request now reaches Google, and Google answers
-`HTTP 400: API key not valid`. Your agent sent the word `placeholder` as its
-key, because there is no `GEMINI_API_KEY` inside the actor.
+`{{REJECTED_ERROR}}`. Your agent sent the word `placeholder` as its
+{{CREDENTIAL}}, because there is no `{{CREDENTIAL_ENV}}` inside the actor.
 
-That is deliberate. You could put the real key in the template as an
-environment variable, and it would work. It would also sit in the template
-for anyone to read, and in every snapshot of every actor. Substrate has a
-better way, which is the last step.
+That is deliberate. You could put the real {{CREDENTIAL}} in the template as
+an environment variable, and it would work. It would also sit in the
+template for anyone to read, and in every snapshot of every actor. Substrate
+has a better way, which is the last step.
 
 Press **Check my work**.

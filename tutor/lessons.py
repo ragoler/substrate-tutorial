@@ -32,7 +32,11 @@ from markdown_it import MarkdownIt
 from . import config
 
 _VARIABLE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+# {{#if NAME}} ... {{/if}} keeps its content when the variable is not empty.
+_CONDITIONAL = re.compile(r"\{\{#if ([A-Z0-9_]+)\}\}\n?(.*?)\{\{/if\}\}\n?", re.S)
 _markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+# For text the repository does not control, such as the tutor's answers: no images either.
+_untrusted_markdown = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 
 
 class LessonError(ValueError):
@@ -68,15 +72,15 @@ class Chapter:
 
 
 def substitute(text: str, variables: dict[str, str]) -> str:
-    """Replaces {{NAME}} with its value. Unknown names are an error."""
+    """Resolves {{#if NAME}} blocks, then replaces {{NAME}} with its value. Unknown names are an error."""
 
-    def replace(match: re.Match) -> str:
-        name = match.group(1)
+    def lookup(name: str) -> str:
         if name not in variables:
             raise LessonError(f"unknown variable {{{{{name}}}}}")
         return variables[name]
 
-    return _VARIABLE.sub(replace, text)
+    text = _CONDITIONAL.sub(lambda match: match.group(2) if lookup(match.group(1)) else "", text)
+    return _VARIABLE.sub(lambda match: lookup(match.group(1)), text)
 
 
 def variable_names(text: str) -> set[str]:
@@ -126,8 +130,8 @@ def render(step: Step, variables: dict[str, str]) -> str:
 
 
 def render_markdown(text: str) -> str:
-    """Renders untrusted markdown, such as the tutor's reply. Raw HTML is escaped."""
-    return _markdown.render(text)
+    """Renders untrusted markdown, such as the tutor's reply. Raw HTML is escaped and images are left as text."""
+    return _untrusted_markdown.render(text)
 
 
 def _file(chapter: Chapter, index: int, kind: str, name: str) -> Path:

@@ -55,10 +55,11 @@ class LocalAgent:
     def __enter__(self) -> "LocalAgent":
         env = os.environ.copy()
         # Keep an inherited key from reaching the agent unless the caller passes one.
-        env.pop("GEMINI_API_KEY", None)
-        env.pop("GOOGLE_API_KEY", None)
+        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "VERTEX_ACCESS_TOKEN"):
+            env.pop(name, None)
         env.update(self._env)
         env["PORT"] = str(self.port)
+        env["HOST"] = "127.0.0.1"
         self._process = subprocess.Popen(
             [sys.executable, "-u", str(workspace.path_for("agent.py"))],
             cwd=config.WORKSPACE_DIR,
@@ -70,16 +71,18 @@ class LocalAgent:
         deadline = time.monotonic() + self._startup_seconds
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
-                raise LocalAgentError(f"agent.py exited right away.\n{self.output()}".strip())
+                message = f"agent.py exited right away.\n{self.output()}".strip()
+                self._log.close()
+                raise LocalAgentError(message)
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
                     return self
             except OSError:
                 time.sleep(0.1)
         self._stop()
-        raise LocalAgentError(
-            f"agent.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
-        )
+        message = f"agent.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
+        self._log.close()
+        raise LocalAgentError(message)
 
     def __exit__(self, *exc: object) -> None:
         self._stop()
@@ -92,6 +95,7 @@ class LocalAgent:
                 self._process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self._process.kill()
+                self._process.wait()
 
     def output(self) -> str:
         self._log.flush()

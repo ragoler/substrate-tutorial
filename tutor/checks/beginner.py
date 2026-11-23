@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
-from .. import cluster, config, workspace
+from .. import cluster, config, modelaccess, workspace
 from ..config import Settings
 from ..localapp import ActorProxy, LocalAgent, LocalAgentError
 from . import Results, check
@@ -35,6 +35,9 @@ CREDENTIAL_URI = (
 )
 GRANT_CONFIGMAP = "k8s-credential-provider-namespace-policy"
 STARTS_LABEL = "agent.py starts and listens on the port in the PORT environment variable"
+# The size of one agent in the course's templates.
+_AGENT_CPU = 250
+_AGENT_MEMORY = 268435456
 
 
 # Helpers ---------------------------------------------------------------------
@@ -283,7 +286,10 @@ def package_it(settings: Settings) -> Results:
     lines = [line.strip() for line in dockerfile.splitlines() if line.strip() and not line.strip().startswith("#")]
     results.expect(
         "The Dockerfile copies agent.py into the image",
-        any(line.upper().startswith(("COPY", "ADD")) and "agent.py" in line for line in lines),
+        any(
+            line.upper().startswith(("COPY", "ADD")) and ("agent.py" in line or line.split()[1:2] in (["."], ["./"]))
+            for line in lines
+        ),
         "Add a COPY line that puts agent.py in the image.",
     )
     results.expect(
@@ -325,8 +331,15 @@ def worker_pool(settings: Settings) -> Results:
             "At least one worker is active",
             "No active worker yet. The worker pod may still be starting.\n" + (pods or "No pods found."),
         )
-    else:
-        results.expect("At least one worker is active", True)
+        return results
+    results.expect("At least one worker is active", True)
+    capacity = (active[0].get("status") or {}).get("capacity") or {}
+    results.expect(
+        "A worker has room for three agents: 1 CPU and 1Gi of memory",
+        int(capacity.get("cpuMillicores", 0)) >= 3 * _AGENT_CPU and int(capacity.get("memoryBytes", 0)) >= 3 * _AGENT_MEMORY,
+        f"The worker offers {capacity.get('cpuMillicores', 0)} millicores and {capacity.get('memoryBytes', 0)} bytes of memory. "
+        "Set the limits to cpu \"1\" and memory 1Gi, apply the file again, and wait for the new worker.",
+    )
     return results
 
 
@@ -444,7 +457,7 @@ class _FakeModel:
                     body = json.loads(raw)
                 except json.JSONDecodeError:
                     body = None
-                fake.requests.append({"key": self.headers.get("x-goog-api-key"), "body": body})
+                fake.requests.append({"headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                 if isinstance(body, dict) and "please fail" in json.dumps(body):
                     self._send(500, {"error": {"message": "the fake model was asked to fail"}})
                     return
@@ -489,6 +502,9 @@ def a_real_model(settings: Settings) -> Results:
     results = Results()
     if not _agent_source(results):
         return results
+    access = modelaccess.resolve(settings)
+    header = access.header.lower()
+    variable = access.credential_env
     try:
         with _FakeModel() as model:
             with LocalAgent(env={"MODEL_URL": model.url}) as agent:
@@ -504,20 +520,22 @@ def a_real_model(settings: Settings) -> Results:
                     status == 200 and isinstance(body, dict) and body.get("reply") == "fake reply 1",
                     _seen(status, body, agent),
                 )
+                sent = model.requests[0]["headers"].get(header)
+                expected = f"{access.header_prefix}placeholder"
                 results.expect(
-                    "Without GEMINI_API_KEY in the environment, the x-goog-api-key header is the word placeholder",
-                    model.requests[0]["key"] == "placeholder",
-                    f"The header was {model.requests[0]['key']!r}.",
+                    f"Without {variable} in the environment, the {access.header} header is {expected!r}",
+                    sent == expected,
+                    f"The header was {sent!r}.",
                 )
                 agent.request("POST", "/chat", {"message": "what is my name?"})
-                sent = _texts((model.requests[-1]["body"] or {}).get("contents"))
+                pairs = _texts((model.requests[-1]["body"] or {}).get("contents"))
                 results.expect(
                     "The second request carries the whole conversation: user, model, user",
-                    [role for role, _ in sent] == ["user", "model", "user"]
-                    and sent[0][1] == "my name is Ada"
-                    and sent[1][1] == "fake reply 1"
-                    and sent[2][1] == "what is my name?",
-                    f"The model received these (role, text) pairs: {sent}.",
+                    [role for role, _ in pairs] == ["user", "model", "user"]
+                    and pairs[0][1] == "my name is Ada"
+                    and pairs[1][1] == "fake reply 1"
+                    and pairs[2][1] == "what is my name?",
+                    f"The model received these (role, text) pairs: {pairs}.",
                 )
                 status, body = agent.request("POST", "/chat", {"message": "please fail"})
                 results.expect(
@@ -525,12 +543,13 @@ def a_real_model(settings: Settings) -> Results:
                     status == 200 and isinstance(body, dict) and str(body.get("reply", "")).startswith(MODEL_ERROR_PREFIX),
                     _seen(status, body, agent),
                 )
-            with LocalAgent(env={"MODEL_URL": model.url, "GEMINI_API_KEY": "key-from-the-environment"}) as agent:
+            with LocalAgent(env={"MODEL_URL": model.url, variable: "from-the-environment"}) as agent:
                 agent.request("POST", "/chat", {"message": "hello"})
+                sent = model.requests[-1]["headers"].get(header) if model.requests else None
                 results.expect(
-                    "With GEMINI_API_KEY in the environment, the header carries that key",
-                    model.requests and model.requests[-1]["key"] == "key-from-the-environment",
-                    f"The header was {model.requests[-1]['key']!r}." if model.requests else "No request arrived.",
+                    f"With {variable} in the environment, the header carries that value",
+                    sent == f"{access.header_prefix}from-the-environment",
+                    f"The header was {sent!r}.",
                 )
     except LocalAgentError as err:
         results.fail(STARTS_LABEL, str(err))
@@ -582,9 +601,9 @@ def denied_by_default(settings: Settings) -> Results:
         f"SSL_CERT_FILE is {env.get('SSL_CERT_FILE')!r}, and the bundle file is at {bundle!r}.",
     )
     results.expect(
-        "The template holds no API key",
-        "GEMINI_API_KEY" not in env and "GOOGLE_API_KEY" not in env,
-        "Remove the key from env. Templates and snapshots are no place for secrets.",
+        "The template holds no credential for the model",
+        not {"GEMINI_API_KEY", "GOOGLE_API_KEY", "VERTEX_ACCESS_TOKEN"} & env.keys(),
+        "Remove the credential from env. Templates and snapshots are no place for secrets.",
     )
     actor = cluster.get_actor("carol")
     if not results.expect(
@@ -609,10 +628,11 @@ def denied_by_default(settings: Settings) -> Results:
     return results
 
 
-def _gemini_rule(policy: dict | None) -> dict | None:
+def _model_rule(policy: dict | None, host: str) -> dict | None:
+    """The https rule that allows the model's host, if the policy has one."""
     for rule in (policy or {}).get("rules") or []:
         https = rule.get("https") or {}
-        if config.GEMINI_API_HOST in (https.get("hostnames") or []):
+        if host in (https.get("hostnames") or []):
             return https
     return None
 
@@ -639,9 +659,10 @@ def egress_policy(settings: Settings) -> Results:
         f"Create it with: kubectl ate create egress-policy carol -a {config.ATESPACE} -f egress-policy.yaml",
     ):
         return results
+    host = modelaccess.resolve(settings).host
     if not results.expect(
-        f"The policy has an https rule for {config.GEMINI_API_HOST}",
-        _gemini_rule(policy),
+        f"The policy has an https rule for {host}",
+        _model_rule(policy, host),
         f"Found rules {json.dumps(policy.get('rules'))[:300]}.",
     ):
         return results
@@ -664,30 +685,38 @@ def inject_the_key(settings: Settings) -> Results:
     results.expect(
         f"Secret {config.SECRET_NAME} in namespace {config.SECRET_NAMESPACE} holds the key {config.SECRET_KEY}",
         secret and config.SECRET_KEY in (secret.get("data") or {}),
-        "Create the namespace, then the Secret with kubectl create secret generic and --from-file.",
+        "Create the namespace, then the Secret, with the two commands in the lesson.",
     )
     grant = cluster.kubectl_json("get", "configmap", GRANT_CONFIGMAP, "-n", "ate-system")
     try:
         policies = yaml.safe_load(((grant or {}).get("data") or {}).get("namespace-policy.yaml", "")) or {}
     except yaml.YAMLError:
         policies = {}
+    entries = policies.get("policies") if isinstance(policies, dict) else None
     granted = any(
         isinstance(p, dict)
         and p.get("atespace") == config.ATESPACE
         and config.SECRET_NAMESPACE in (p.get("allowedNamespaces") or [])
-        for p in policies.get("policies") or []
+        for p in (entries if isinstance(entries, list) else [])
     )
     results.expect(
         f"The credential provider lets atespace {config.ATESPACE} read Secrets in {config.SECRET_NAMESPACE}",
         granted,
         "Apply credential-grant.yaml, then restart the provider so it loads the change.",
     )
-    rule = _gemini_rule(cluster.get_egress_policy("carol"))
+    access = modelaccess.resolve(settings)
+    rule = _model_rule(cluster.get_egress_policy("carol"), access.host)
     replacements = ((rule or {}).get("effects") or {}).get("replaceHeaders") or []
+    wanted = f"header {access.header}" + (f", prefix {access.header_prefix!r}" if access.header_prefix else "")
     results.expect(
-        "carol's egress policy replaces the x-goog-api-key header with the Secret",
-        any(r.get("header", "").lower() == "x-goog-api-key" and r.get("credentialUri") == CREDENTIAL_URI for r in replacements),
-        f"Expected a replaceHeaders entry with header x-goog-api-key and credentialUri {CREDENTIAL_URI}. "
+        f"carol's egress policy replaces the {access.header} header with the Secret",
+        any(
+            r.get("header", "").lower() == access.header.lower()
+            and r.get("prefix", "") == access.header_prefix
+            and r.get("credentialUri") == CREDENTIAL_URI
+            for r in replacements
+        ),
+        f"Expected a replaceHeaders entry with {wanted}, and credentialUri {CREDENTIAL_URI}. "
         f"Found {json.dumps(replacements)}.",
     )
     reply = _carol_last_reply(results)

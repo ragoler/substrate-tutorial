@@ -20,8 +20,20 @@ import yaml
 from tutor import checks, config, lessons
 
 
+import pytest
+
+MODES = ["api-key", "vertex"]
+
+
+@pytest.fixture(autouse=True, params=MODES)
+def mode(request):
+    """Every test in this file runs once per way of reaching Gemini."""
+    _variables.settings = config.Settings(model_access=request.param, vertex_project="a-project")
+    return request.param
+
+
 def _variables():
-    return config.lesson_variables(config.Settings(), {"v1": "r/chat-agent@sha256:1", "v2": "r/chat-agent@sha256:2"})
+    return config.lesson_variables(_variables.settings, {"v1": "r/chat-agent@sha256:1", "v2": "r/chat-agent@sha256:2"})
 
 
 def test_every_step_names_a_registered_check():
@@ -36,6 +48,7 @@ def test_every_step_renders_with_known_variables():
     for step in chapter.steps:
         html = lessons.render(step, _variables())
         assert "{{" not in html.replace("{{index .RepoDigests 0}}", ""), step.id
+        assert "#if" not in html and "/if" not in html, step.id
         for hint in step.hints:
             lessons.substitute(hint, _variables())
 

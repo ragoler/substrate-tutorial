@@ -9,3 +9,6 @@ __pycache__/
 
 # The learner's own files.
 workspace/
+
+# Machine-specific settings, such as your Google Cloud project.
+.env

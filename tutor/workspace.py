@@ -31,15 +31,20 @@ class WorkspaceError(ValueError):
 
 def path_for(name: str) -> Path:
     """Returns the path of a workspace file, refusing anything outside it."""
-    if not NAME_RE.match(name) or name in (".", ".."):
+    if not NAME_RE.fullmatch(name) or name in (".", ".."):
         raise WorkspaceError(f"{name!r} is not a valid file name")
-    return config.WORKSPACE_DIR / name
+    path = config.WORKSPACE_DIR / name
+    if path.is_symlink():
+        raise WorkspaceError(f"{name} is a link, which the workspace does not follow")
+    return path
 
 
 def list_files() -> list[str]:
     if not config.WORKSPACE_DIR.is_dir():
         return []
-    return sorted(p.name for p in config.WORKSPACE_DIR.iterdir() if p.is_file() and NAME_RE.match(p.name))
+    return sorted(
+        p.name for p in config.WORKSPACE_DIR.iterdir() if p.is_file() and not p.is_symlink() and NAME_RE.fullmatch(p.name)
+    )
 
 
 def exists(name: str) -> bool:

@@ -155,17 +155,25 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
     env = _environment(project, location, cluster)
     registry = registry_of(project, location)
 
+    def remember() -> str:
+        # Saved before anything is created, so the page can offer to delete a setup that stops partway.
+        settings = Settings.load()
+        settings.cluster = ""
+        settings.gke_project, settings.gke_location, settings.gke_cluster = project, location, cluster
+        settings.save()
+        return f"Cluster {cluster} in {location}, project {project}."
+
     def save() -> str:
         settings = Settings.load()
         settings.cluster = "gke"
         settings.registry = registry
         settings.platform = "linux/amd64"
         settings.worker_image = worker_image()
-        settings.gke_project, settings.gke_location, settings.gke_cluster = project, location, cluster
         settings.save()
         return f"Images go to {registry}, built for linux/amd64."
 
     return [
+        Step("Remember what is about to be created", action=remember),
         clone_substrate_step(),
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
         Step(
@@ -192,8 +200,8 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
             ["gcloud", "auth", "configure-docker", registry.split("/")[0], "--quiet"],
         ),
         build_cli_step(),
-        Step("Remember the cluster's settings", action=save),
         verify_step(),
+        Step("Remember the cluster's settings", action=save),
     ]
 
 
@@ -253,6 +261,6 @@ def existing_steps(context: str, registry: str, platform: str) -> list[Step]:
         Step("Copy the kubectl context", action=copy_context),
         clone_substrate_step(),
         build_cli_step(),
-        Step("Remember the cluster's settings", action=save),
         verify_step(),
+        Step("Remember the cluster's settings", action=save),
     ]

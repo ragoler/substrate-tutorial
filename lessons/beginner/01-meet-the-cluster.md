@@ -25,10 +25,10 @@ Substrate fixes this by separating two things:
   is one actor.
 - A **worker** is a pre-started sandbox host that actors run on.
 
-When an actor goes idle, Substrate saves it, memory included, and frees its
-share of the worker. When a request arrives for it, Substrate restores it
-onto a worker in a fraction of a second and delivers the request. Your
-program never notices it was stopped.
+An idle actor can be suspended. Substrate then saves it, memory included,
+and frees its share of the worker. When a request arrives for it, Substrate
+restores it onto a worker in a fraction of a second and delivers the
+request. Your program never notices it was stopped.
 
 ## Look around
 

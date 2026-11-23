@@ -57,8 +57,8 @@ Then ask Substrate what it sees:
 kubectl ate get workers
 ```
 
-The `ACTORS`, `CPU`, and `MEMORY` columns read "used / available". Right now
-nothing is used. The available memory is a little under 1Gi because the
-worker keeps some for itself.
+The `ACTORS`, `CPU(MILLICORES)`, and `MEMORY` columns read "allocated /
+capacity". Right now nothing is allocated. The memory capacity is a little
+under 1Gi because the worker keeps some for itself.
 
 Press **Check my work** once the worker is active.

@@ -91,9 +91,10 @@ def test_trust_bundle_path_is_found():
     assert beginner._trust_bundle_path(template) is None
 
 
-def test_gemini_rule_is_found_only_for_the_right_host():
-    policy = {"rules": [{"https": {"hostnames": ["example.com"]}}, {"https": {"hostnames": [config.GEMINI_API_HOST]}}]}
-    assert beginner._gemini_rule(policy) == {"hostnames": [config.GEMINI_API_HOST]}
-    assert beginner._gemini_rule({"rules": [{"http": {"hostnames": [config.GEMINI_API_HOST]}}]}) is None
-    assert beginner._gemini_rule(None) is None
+def test_model_rule_is_found_only_for_the_right_host():
+    host = config.GEMINI_API_HOST
+    policy = {"rules": [{"https": {"hostnames": ["example.com"]}}, {"https": {"hostnames": [host]}}]}
+    assert beginner._model_rule(policy, host) == {"hostnames": [host]}
+    assert beginner._model_rule({"rules": [{"http": {"hostnames": [host]}}]}, host) is None
+    assert beginner._model_rule(None, host) is None
     assert isinstance(Results(), list)

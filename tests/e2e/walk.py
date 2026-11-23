@@ -15,17 +15,18 @@
 
 """Walks the beginner chapter the way a learner would, against a running tutorial.
 
-Start the tutorial with ./start.sh, finish cluster setup in the page, then run:
+Start the tutorial with ./start.sh, finish cluster setup in the page, then run
+this with the link start.sh printed, as an argument or in TUTORIAL_URL:
 
-    .venv/bin/python tests/e2e/walk.py "http://127.0.0.1:8765/?token=..."
+    .venv/bin/python tests/e2e/walk.py "http://127.0.0.1:8765/#token=..."
 
 It drives the same API the page uses: it types the lessons' commands into the
 console, writes the solution files, and presses "Check my work" on every step.
 It needs a clean cluster; pass --reset to delete what an earlier run created.
 
-Set GEMINI_API_KEY to a real key to exercise the last step fully. Without one
-the walk uses a fake key, and the final "reply comes from the real model" check
-is expected to fail.
+With Vertex AI, or with a saved Gemini API key, the last steps talk to the real
+model. With neither, the walk saves a fake key for its own use, and the final
+"reply comes from the real model" check is expected to fail.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tutor import cluster, config, lessons  # noqa: E402
+from tutor import cluster, config, lessons, modelaccess  # noqa: E402
 
 FAKE_KEY = "fake-key-for-the-walk"
 REAL_MODEL_CHECK = "carol's latest reply comes from the real model"
@@ -52,15 +53,20 @@ class Walk:
     def __init__(self, url: str):
         parts = urlsplit(url)
         self.client = httpx.Client(base_url=f"{parts.scheme}://{parts.netloc}", timeout=900)
-        token = parse_qs(parts.query)["token"][0]
-        self.client.get("/", params={"token": token})  # sets the session cookie
+        token = parse_qs(parts.fragment)["token"][0]
+        session = self.client.post("/api/session", json={"token": token})
+        session.raise_for_status()
+        self.client.headers["X-Tutor-Session"] = session.json()["session"]
         self.chapter = lessons.load_chapter()
         self.state = self.client.get("/api/state").json()
         if not self.state["cluster"]["mode"]:
             sys.exit("Set up a cluster in the page first.")
         self.settings = config.Settings.load()
         self.failures: list[str] = []
-        self.real_key = os.environ.get("GEMINI_API_KEY", "")
+        self.access = modelaccess.resolve(self.settings)
+        # The real model answers when Vertex AI is used or a real key is saved.
+        self.real_model = self.access.mode == modelaccess.VERTEX or config.gemini_api_key() not in ("", FAKE_KEY)
+        self.wrote_fake_key = False
 
     # Building blocks ---------------------------------------------------------
 
@@ -146,7 +152,7 @@ class Walk:
             print(f"\n[{step.index + 1}/{len(self.chapter.steps)}] {step.title}")
             self.client.get(f"/api/steps/{step.id}").raise_for_status()
             getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
-        if not self.real_key:
+        if self.wrote_fake_key:
             # Do not leave the fake key behind as if the learner had saved one.
             config.GEMINI_KEY_FILE.unlink(missing_ok=True)
         print("\n" + ("All steps passed." if not self.failures else "Failures:\n  " + "\n  ".join(self.failures)))
@@ -252,15 +258,18 @@ class Walk:
         self.run("kubectl ate get egress-policy carol -a {{ATESPACE}} -o yaml")
         time.sleep(6)
         reply = self.chat(8002, "My name is Ada. Say hello.")
-        if "API key not valid" not in reply:
-            self.failures.append(f"{step.id}: expected Google to reject the placeholder key, got: {reply.strip()[:200]}")
+        rejection = "HTTP 401" if self.access.mode == modelaccess.VERTEX else "API key not valid"
+        if rejection not in reply:
+            self.failures.append(f"{step.id}: expected Google to reject the placeholder with {rejection}, got: {reply.strip()[:200]}")
         self.expect_pass(step, wait=30)
 
     def step_inject_the_key(self, step):
         self.expect_fail(step)
-        self.client.post("/api/settings", json={"gemini_api_key": self.real_key or FAKE_KEY}).raise_for_status()
+        if not self.real_model:
+            self.client.post("/api/settings", json={"gemini_api_key": FAKE_KEY}).raise_for_status()
+            self.wrote_fake_key = True
         self.run("kubectl create namespace {{SECRET_NAMESPACE}}")
-        self.run("kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-file={{SECRET_KEY}}={{GEMINI_KEY_FILE}}")
+        self.run("kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-file={{SECRET_KEY}}={{CREDENTIAL_FILE}}")
         self.write_solution(step, "credential-grant.yaml")
         self.run("kubectl apply -f credential-grant.yaml")
         self.run("kubectl rollout restart deployment/k8s-credential-provider -n ate-system")
@@ -268,13 +277,27 @@ class Walk:
         self.run("kubectl ate delete egress-policy carol -a {{ATESPACE}}")
         self.run("kubectl ate create egress-policy carol -a {{ATESPACE}} -f egress-policy.yaml")
         time.sleep(12)
-        self.chat(8002, "My name is Ada. Say hello.")
+        for _ in range(4):
+            reply = self.chat(8002, "My name is Ada. Say hello.")
+            if "[model error]" not in reply or not self.real_model:
+                break
+            time.sleep(6)  # the provider restart and the new policy take a few seconds
         self.run("kubectl ate suspend actor carol -a {{ATESPACE}}")
-        self.chat(8002, "What is my name?")
-        allow = set() if self.real_key else {REAL_MODEL_CHECK}
+        reply = self.chat(8002, "What is my name?")
+        if self.real_model and "Ada" not in reply:
+            self.failures.append(f"{step.id}: after the resume the model did not recall the name: {reply.strip()[:200]}")
+        allow = set() if self.real_model else {REAL_MODEL_CHECK}
         self.expect_pass(step, wait=40, allow=allow)
-        if not self.real_key:
-            print(f"    (no GEMINI_API_KEY set: '{REAL_MODEL_CHECK}' is expected to fail)")
+        if not self.real_model:
+            print(f"    (no real model credential: '{REAL_MODEL_CHECK}' is expected to fail)")
+        elif self.access.mode == modelaccess.VERTEX:
+            # Replacing the Secret is the lesson's answer to an expired token. It must keep working.
+            self.run("kubectl delete secret {{SECRET_NAME}} -n {{SECRET_NAMESPACE}}")
+            self.run("kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-file={{SECRET_KEY}}={{CREDENTIAL_FILE}}")
+            time.sleep(12)
+            reply = self.chat(8002, "Say goodbye in three words.")
+            if "[model error]" in reply:
+                self.failures.append(f"{step.id}: the agent failed after the Secret was replaced: {reply.strip()[:200]}")
 
     # Cleaning up ---------------------------------------------------------------
 
@@ -302,15 +325,20 @@ class Walk:
         for name in self.client.get("/api/files").json()["files"]:
             (config.WORKSPACE_DIR / name).unlink()
         config.PROGRESS_FILE.unlink(missing_ok=True)
-        config.GEMINI_KEY_FILE.unlink(missing_ok=True)
+        config.VERTEX_TOKEN_FILE.unlink(missing_ok=True)
+        if config.gemini_api_key() == FAKE_KEY:
+            config.GEMINI_KEY_FILE.unlink(missing_ok=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("url", help="the link ./start.sh printed")
+    parser.add_argument("url", nargs="?", default=os.environ.get("TUTORIAL_URL"), help="the link ./start.sh printed; TUTORIAL_URL also works")
     parser.add_argument("--reset", action="store_true", help="delete what an earlier walk created, then walk")
     parser.add_argument("--reset-only", action="store_true", help="delete what an earlier walk created, and stop")
     args = parser.parse_args()
+    if not args.url:
+        parser.error("give the link ./start.sh printed, as an argument or in TUTORIAL_URL")
+    config.load_env_file()
     walk = Walk(args.url)
     if args.reset or args.reset_only:
         walk.reset()

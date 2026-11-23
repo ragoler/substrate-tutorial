@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .. import config
 from ..environment import redact
 
@@ -69,7 +71,9 @@ Creating one builds a golden snapshot, which new actors start from.
 one actor. All outbound traffic goes through the egress gateway. For https rules the \
 gateway terminates TLS, so the actor must trust the gateway CA through a trust bundle.
 - Credential injection: an https rule can replace a request header with a value from a \
-Kubernetes Secret, so the key never enters the actor.
+Kubernetes Secret, so the credential never enters the actor. The course reaches Gemini either \
+through Vertex AI (header Authorization, prefix "Bearer ", a short-lived access token) or through \
+the Gemini API (header x-goog-api-key, an API key). The lesson text shows which one applies.
 
 Names the course uses
 atespace {config.ATESPACE}; worker namespace {config.WORKER_NAMESPACE}; pool {config.POOL_NAME} with \
@@ -110,6 +114,7 @@ rules:
     effects:
       replaceHeaders:
       - header: HEADER-NAME
+        prefix: "OPTIONAL PREFIX "
         credentialUri: ate-secret://k8s.io/default/NAMESPACE/SECRET/KEY
 
 Common causes
@@ -119,8 +124,11 @@ resources.limits, or the wake-up probe never answered 200 because the program do
 - curl "connection refused" on 8000, 8001 or 8002: the proxy for that actor is not running.
 - "[model error] ... Name or service not known" from the agent: the actor has no egress \
 policy for that hostname. A new policy takes about five seconds to apply.
-- "[model error] HTTP 400 ... API key not valid": the request reaches Google but carries the \
-placeholder. The policy has no replaceHeaders yet, or the header name does not match.
+- "[model error] HTTP 400 ... API key not valid" (Gemini API) or "[model error] HTTP 401" \
+(Vertex AI): the request reaches Google but carries the placeholder. The policy has no \
+replaceHeaders yet, or its header name or prefix does not match. With Vertex AI, an HTTP 401 \
+after it worked for a while means the access token in the Secret expired: delete the Secret and \
+create it again with the lesson's command, which fetches a fresh token.
 - "[model error] HTTP 403" after adding replaceHeaders: the credential provider refused. The \
 k8s-credential-provider-namespace-policy ConfigMap does not list the atespace and namespace, or the provider was not restarted after the change.
 - Certificate verification errors: SSL_CERT_FILE does not point at the mounted trust bundle file.
@@ -147,7 +155,7 @@ def build_context(
         for result in check_results:
             line = f"{'PASS' if result['ok'] else 'FAIL'}: {result['label']}"
             if result.get("detail"):
-                line += f"\n  detail: {result['detail']}"
+                line += f"\n  detail: {_clip(result['detail'], 1500)}"
             parts.append(line)
         parts.append("</check_results>")
     else:
@@ -167,8 +175,12 @@ def build_context(
     return redact("\n".join(parts))
 
 
+_CLOSING_TAG = re.compile(r"</\s*(evidence|file|console|cluster|check_results|lesson|step)\s*>", re.I)
+
+
 def _clip(text: str, limit: int) -> str:
-    text = text.strip()
+    # Text from the learner's machine must not be able to end the block it sits in.
+    text = _CLOSING_TAG.sub(lambda match: match.group(0).replace("</", "< /"), text.strip())
     if len(text) <= limit:
         return text
     return text[: limit // 2] + "\n... (middle left out) ...\n" + text[-limit // 2 :]

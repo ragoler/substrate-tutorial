@@ -4,7 +4,6 @@ part: Basics
 summary: Put the agent in a container image and pin that image by its digest.
 files: [Dockerfile, agent.py]
 check: package_it
-needs_cluster: false
 hints:
   - "The two missing Dockerfile lines are `COPY agent.py .` and `CMD [\"python\", \"agent.py\"]`."
   - "Build first, then push. Both commands use the same name: `{{REGISTRY}}/{{IMAGE_NAME}}:v1`."

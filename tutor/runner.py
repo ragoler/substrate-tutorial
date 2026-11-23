@@ -25,9 +25,11 @@ from __future__ import annotations
 import asyncio
 import codecs
 import itertools
+import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import time
 from collections import deque
@@ -260,11 +262,49 @@ class Job:
                 break
 
 
+def _jobs_file():
+    return config.STATE_DIR / "background-jobs.json"
+
+
+def reap_orphans() -> int:
+    """Stops background commands a previous run left behind, for example after a crash.
+
+    A leftover actor proxy would keep its port, and the learner's next proxy
+    command would fail with "address already in use".
+    """
+    try:
+        recorded = json.loads(_jobs_file().read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return 0
+    stopped = 0
+    for entry in recorded:
+        # Only signal the process if it is still the command that was recorded.
+        current = subprocess.run(["ps", "-o", "command=", "-p", str(entry["pid"])], capture_output=True, text=True).stdout
+        if entry["marker"] and entry["marker"] in current:
+            try:
+                os.killpg(entry["pid"], signal.SIGTERM)
+                stopped += 1
+            except (ProcessLookupError, PermissionError):
+                pass
+    _jobs_file().unlink(missing_ok=True)
+    return stopped
+
+
 class JobManager:
     """Starts commands and remembers the recent ones."""
 
     def __init__(self) -> None:
         self._jobs: deque[Job] = deque(maxlen=60)
+
+    def _record(self) -> None:
+        """Writes the running background commands to disk, for reap_orphans."""
+        entries = [
+            {"pid": job._process.pid, "marker": " ".join(job.command.argv[1:])}
+            for job in self._jobs
+            if job.running and job.command.background and job._process
+        ]
+        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        _jobs_file().write_text(json.dumps(entries))
 
     def get(self, job_id: str) -> Job | None:
         return next((job for job in self._jobs if job.id == job_id), None)
@@ -283,7 +323,9 @@ class JobManager:
         except FileNotFoundError as err:
             raise CommandError(f"{command.argv[0]} is not installed or not on your PATH.") from err
         self._jobs.append(job)
-        if not command.background:
+        if command.background:
+            self._record()
+        else:
             asyncio.create_task(self._enforce_timeout(job))
         return job
 
@@ -293,6 +335,7 @@ class JobManager:
 
     async def stop_all(self) -> None:
         await asyncio.gather(*(job.stop() for job in self._jobs if job.running))
+        _jobs_file().unlink(missing_ok=True)
 
     def recent(self, count: int = 8, output_chars: int = 3000) -> list[dict]:
         """The latest commands and the tail of their output, for the tutor and checks."""

@@ -25,6 +25,7 @@ import webbrowser
 import uvicorn
 
 from .app import create_app
+from .runner import reap_orphans
 
 DEFAULT_PORT = 8765
 
@@ -35,6 +36,7 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="do not open the page in a browser")
     args = parser.parse_args()
 
+    reap_orphans()
     token = secrets.token_urlsafe(24)
     hosts = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
     url = f"http://127.0.0.1:{args.port}/?token={token}"

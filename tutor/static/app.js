@@ -111,6 +111,7 @@ async function openFile(name, reload = false) {
   editor.setOption("indentUnit", name.endsWith(".py") ? 4 : 2);
   $("editor-host").hidden = false;
   $("editor-empty").hidden = true;
+  document.querySelector(".work-pane").classList.remove("no-files");
   renderTabs();
   editor.refresh();
 }
@@ -260,6 +261,7 @@ async function loadStep(id) {
     ? "Press Check my work and I will look at what you did. You can also ask me anything about this step."
     : state.tutor.reason);
   for (const name of step.files) documents.delete(name);
+  document.querySelector(".work-pane").classList.toggle("no-files", step.files.length === 0);
   if (step.files.length) {
     await openFile(step.files[0], true);
   } else {
@@ -535,7 +537,50 @@ function openSetup() {
   if (dialog.open) return;
   $("setup-log").hidden = true;
   $("setup-status").textContent = state.cluster.mode ? `Current cluster: ${describeCluster()}` : "";
+  $("setup-delete").hidden = !state.cluster.mode;
   dialog.showModal();
+  refreshPreflight();
+}
+
+// Streams a setup or teardown run into the dialog's log. Returns whether it succeeded.
+async function streamSetup(path, body, doneText) {
+  const log = $("setup-log");
+  log.hidden = false;
+  log.replaceChildren();
+  $("setup-start").disabled = true;
+  $("setup-delete").disabled = true;
+  $("setup-status").textContent = "Working...";
+  let ok = false;
+  try {
+    const response = await api(path, { method: "POST", body, raw: true });
+    await readEvents(response, (event) => {
+      if (event.type === "step") {
+        log.append(element("span", "step", `\n[${event.number}/${event.total}] ${event.title}\n`));
+        $("setup-status").textContent = `Step ${event.number} of ${event.total}: ${event.title}`;
+      } else if (event.type === "out") {
+        log.append(event.data);
+      } else if (event.type === "done") {
+        ok = event.ok;
+        $("setup-status").textContent = ok ? doneText : `Stopped at: ${event.failed}`;
+      }
+      log.scrollTop = log.scrollHeight;
+    });
+  } catch (err) {
+    $("setup-status").textContent = err.message;
+  }
+  $("setup-start").disabled = false;
+  $("setup-delete").disabled = false;
+  await refreshState();
+  $("setup-delete").hidden = !state.cluster.mode;
+  return ok;
+}
+
+async function deleteCluster() {
+  const what = state.cluster.mode === "existing"
+    ? "Stop using this cluster? Nothing on the cluster is deleted."
+    : `Delete the cluster ${describeCluster()} and everything on it?`;
+  if (!confirm(what)) return;
+  await streamSetup("/api/setup/teardown", {}, "The cluster is gone.");
   refreshPreflight();
 }
 
@@ -551,31 +596,7 @@ async function startSetup() {
     platform: $("existing-platform").value,
   };
   if (mode === "gke" && !confirm("This creates billable resources in your Google Cloud project. Continue?")) return;
-  const log = $("setup-log");
-  log.hidden = false;
-  log.replaceChildren();
-  $("setup-start").disabled = true;
-  $("setup-status").textContent = "Working...";
-  let ok = false;
-  try {
-    const response = await api("/api/setup/run", { method: "POST", body, raw: true });
-    await readEvents(response, (event) => {
-      if (event.type === "step") {
-        log.append(element("span", "step", `\n[${event.number}/${event.total}] ${event.title}\n`));
-        $("setup-status").textContent = `Step ${event.number} of ${event.total}: ${event.title}`;
-      } else if (event.type === "out") {
-        log.append(event.data);
-      } else if (event.type === "done") {
-        ok = event.ok;
-        $("setup-status").textContent = ok ? "Your cluster is ready." : `Setup stopped at: ${event.failed}`;
-      }
-      log.scrollTop = log.scrollHeight;
-    });
-  } catch (err) {
-    $("setup-status").textContent = err.message;
-  }
-  $("setup-start").disabled = false;
-  await refreshState();
+  const ok = await streamSetup("/api/setup/run", body, "Your cluster is ready.");
   if (ok) $("setup-start").textContent = "Set up again";
 }
 
@@ -664,6 +685,7 @@ $("settings-save").addEventListener("click", saveSettings);
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
 $("set-provider").addEventListener("change", toggleProviderFields);
 $("setup-start").addEventListener("click", startSetup);
+$("setup-delete").addEventListener("click", deleteCluster);
 $("setup-close").addEventListener("click", () => $("setup-dialog").close());
 $("solution-close").addEventListener("click", () => $("solution-dialog").close());
 for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio.addEventListener("change", refreshPreflight);

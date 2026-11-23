@@ -48,6 +48,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 button.ghost:hover, button.link:hover { background: var(--wash); }
 button.small { padding: 3px 9px; font-size: 13px; }
+button.danger { color: var(--bad); border-color: #e3b5b1; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 4px; font-size: 13px; }
 input, select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: var(--paper); }
 .spacer { flex: 1; }
@@ -109,7 +110,10 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .tabs select { margin: 0 0 4px auto; font-size: 13px; padding: 2px 6px; }
 .editor-host { flex: 1; min-height: 0; position: relative; }
 .editor-host .CodeMirror { position: absolute; inset: 0; height: auto; font-family: var(--mono); font-size: 13px; }
-.editor-empty { flex: 1; padding: 20px; color: var(--muted); }
+.editor-empty { padding: 8px 14px; color: var(--muted); font-size: 14px; }
+.editor-empty p { margin: 2px 0; }
+.work-pane.no-files { grid-template-rows: auto 1fr; }
+.work-pane.no-files .editor-status { display: none; }
 .editor-status { display: flex; justify-content: space-between; padding: 2px 10px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); min-height: 22px; }
 
 /* Console and tutor -------------------------------------------------------- */

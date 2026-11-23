@@ -67,3 +67,19 @@ def test_learner_files_have_no_license_header_and_parse():
                     list(yaml.safe_load_all(text))
                 if name.endswith(".py"):
                     compile(text, name, "exec")
+
+
+def test_every_console_command_in_the_lessons_is_accepted_by_the_console():
+    import re
+
+    from tutor import runner
+
+    chapter = lessons.load_chapter()
+    commands = 0
+    for step in chapter.steps:
+        text = lessons.substitute(step.body, _variables())
+        for block in re.findall(r"```console\n(.*?)```", text, flags=re.S):
+            for line in block.strip().splitlines():
+                runner.parse(line)
+                commands += 1
+    assert commands > 50

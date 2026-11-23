@@ -187,3 +187,67 @@ def test_every_step_page_renders(client):
     for step in lessons.load_chapter().steps:
         page = client.get(f"/api/steps/{step.id}").json()
         assert page["html"].strip() and "{{" not in page["html"].replace("{{index .RepoDigests 0}}", "")
+
+
+def test_openai_compatible_provider_talks_to_a_chat_completions_api():
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from tutor.ai import Message, TutorError
+    from tutor.ai.openai_compat import OpenAICompatibleProvider
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["path"] = self.path
+            seen["auth"] = self.headers.get("Authorization")
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            fail = seen["body"]["model"] == "broken"
+            data = json.dumps({"error": "nope"} if fail else {"choices": [{"message": {"content": " an answer "}}]}).encode()
+            self.send_response(500 if fail else 200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}/v1/"
+    try:
+        provider = OpenAICompatibleProvider("some-model", base, "the-key")
+        answer = asyncio.run(provider.generate("be brief", [Message("user", "hi"), Message("tutor", "hello"), Message("user", "why?")]))
+        assert answer == "an answer"
+        assert seen["path"] == "/v1/chat/completions" and seen["auth"] == "Bearer the-key"
+        assert [m["role"] for m in seen["body"]["messages"]] == ["system", "user", "assistant", "user"]
+        with pytest.raises(TutorError, match="500"):
+            asyncio.run(OpenAICompatibleProvider("broken", base).generate("s", [Message("user", "hi")]))
+    finally:
+        server.shutdown()
+
+
+def test_leftover_background_commands_are_stopped_on_the_next_start(client):
+    import os
+    import time
+
+    from tutor import runner
+
+    workspace.write("agent.py", "import time\ntime.sleep(120)\n")
+    client.post("/api/run", json={"command": "python3 agent.py"})
+    recorded = json.loads((config.STATE_DIR / "background-jobs.json").read_text())
+    pid = recorded[0]["pid"]
+    os.kill(pid, 0)  # it is running
+    # A new run of the tutorial finds the record and stops the process.
+    assert runner.reap_orphans() == 1
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the leftover process is still running")
+    assert runner.reap_orphans() == 0

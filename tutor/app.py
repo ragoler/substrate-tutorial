@@ -32,6 +32,7 @@ from . import ai, checks, cluster, config, evidence, lessons, progress, workspac
 from .ai import Message, TutorError, prompts
 from .config import Settings
 from .runner import JobManager, parse
+from .setup import Step as SetupStep
 from .setup import gke, kind, run_steps
 
 SESSION_COOKIE = "tutor_session"
@@ -422,6 +423,39 @@ def create_app(token: str | None = None, allowed_hosts: set[str] | None = None) 
 
         async def events() -> AsyncIterator[dict]:
             async with setup_lock:
+                async for event in run_steps(steps):
+                    yield event
+
+        return _ndjson(events())
+
+    @app.post("/api/setup/teardown")
+    async def setup_teardown():
+        """Deletes the cluster the tutorial created, then forgets it."""
+        settings = Settings.load()
+        if settings.cluster == "kind":
+            steps = kind.teardown_steps()
+        elif settings.cluster == "gke":
+            steps = gke.teardown_steps(settings.gke_project, settings.gke_location, settings.gke_cluster)
+        elif settings.cluster == "existing":
+            steps = []
+        else:
+            raise HTTPException(409, "There is no cluster to delete.")
+        if setup_lock.locked():
+            raise HTTPException(409, "A setup is already running.")
+
+        def forget() -> str:
+            current = Settings.load()
+            current.cluster = current.registry = current.platform = current.worker_image = ""
+            current.gke_project = current.gke_location = current.gke_cluster = ""
+            current.save()
+            config.KUBECONFIG.unlink(missing_ok=True)
+            return "The tutorial no longer points at a cluster. Your files and progress are kept."
+
+        steps.append(SetupStep("Forget the cluster", action=forget))
+
+        async def events() -> AsyncIterator[dict]:
+            async with setup_lock:
+                await jobs.stop_all()
                 async for event in run_steps(steps):
                     yield event
 

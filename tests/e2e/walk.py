@@ -146,6 +146,9 @@ class Walk:
             print(f"\n[{step.index + 1}/{len(self.chapter.steps)}] {step.title}")
             self.client.get(f"/api/steps/{step.id}").raise_for_status()
             getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
+        if not self.real_key:
+            # Do not leave the fake key behind as if the learner had saved one.
+            config.GEMINI_KEY_FILE.unlink(missing_ok=True)
         print("\n" + ("All steps passed." if not self.failures else "Failures:\n  " + "\n  ".join(self.failures)))
 
     def step_meet_the_cluster(self, step):

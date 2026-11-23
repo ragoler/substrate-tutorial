@@ -36,8 +36,14 @@ limitations under the License.
   <main class="layout">
     <section class="lesson-pane">
       <div class="lesson-head">
-        <div class="step-meta" id="step-meta"></div>
-        <h1 id="step-title"></h1>
+        <div>
+          <div class="step-meta" id="step-meta"></div>
+          <h1 id="step-title"></h1>
+        </div>
+        <div class="step-nav">
+          <button id="prev-button" class="ghost small">Back</button>
+          <button id="next-button" class="ghost small">Next</button>
+        </div>
       </div>
       <article class="lesson" id="lesson"></article>
       <div class="check-area">
@@ -45,9 +51,6 @@ limitations under the License.
           <button id="check-button" class="primary">Check my work</button>
           <button id="hint-button" class="ghost">Hint</button>
           <button id="solution-button" class="ghost" hidden>Show a solution</button>
-          <div class="spacer"></div>
-          <button id="prev-button" class="ghost">Back</button>
-          <button id="next-button" class="ghost">Next</button>
         </div>
         <ul class="results" id="results"></ul>
       </div>

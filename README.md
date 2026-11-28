@@ -20,7 +20,8 @@ stuck.
 A chat agent, one private copy per user, running on Substrate.
 
 The beginner chapter has 14 steps in two parts, and takes about an hour and
-a half to two hours.
+a half to two hours. It ends with a summary page: what you learned, the
+commands worth keeping, and where to go next.
 
 **Basics.** You write a small Python web server that holds a conversation in
 memory, package it, and run it as a Substrate actor. You suspend it, watch it

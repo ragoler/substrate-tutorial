@@ -38,9 +38,12 @@ def _variables():
 
 def test_every_step_names_a_registered_check():
     chapter = lessons.load_chapter()
-    assert len(chapter.steps) == 14
-    for step in chapter.steps:
+    assert len(chapter.exercises) == 14
+    for step in chapter.exercises:
         assert step.check in checks.names(), step.id
+    # The chapter ends with a page to read, which has no check.
+    assert [step.id for step in chapter.steps if step.is_page] == ["15-what-you-learned"]
+    assert chapter.steps[-1].is_page
 
 
 def test_every_step_renders_with_known_variables():

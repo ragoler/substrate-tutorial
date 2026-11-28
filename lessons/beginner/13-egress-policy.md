@@ -5,7 +5,16 @@ summary: Allow the agent to reach the model's API, and nothing else.
 files: [egress-policy.yaml]
 check: egress_policy
 hints:
-  - "The rule is an `https` entry whose `hostnames` list contains `{{MODEL_HOST}}`."
+  - "The rule is an `https` entry whose `hostnames` list contains `{{MODEL_HOST}}`. Copy the shape of the example in the lesson and keep one hostname."
+  - |
+    The whole file, below the comment lines:
+
+    ```yaml
+    rules:
+    - https:
+        hostnames:
+        - {{MODEL_HOST}}
+    ```
   - "Create it with `kubectl ate create egress-policy carol -a {{ATESPACE}} -f egress-policy.yaml`. The policy belongs to one actor."
   - "A new policy takes about five seconds to apply. If the reply still says the name cannot be resolved, send the message again."
 ---
@@ -15,15 +24,30 @@ An **egress policy** lists the destinations one actor may reach. It belongs
 to that actor. No policy means no network at all, which is what Carol has
 now. With a policy, anything not listed stays blocked.
 
-A policy is a list of rules. The kind you need is an `https` rule, which
-names hostnames. For an `https` rule the gateway reads the request, which is
-what lets it enforce rules about the request itself. You already set Carol
-up to trust the gateway for exactly this.
+A policy is a YAML file with one key, `rules`, which holds a list. The kind
+of rule you need is an `https` rule, which names the hostnames the actor may
+call. A policy that allows HTTPS to two made-up hosts looks like this:
+
+```yaml
+rules:
+- https:
+    hostnames:
+    - api.example.com
+    - files.example.com
+```
+
+Each entry under `rules` starts with `- https:`, and `hostnames` is a list
+of host names, with no `https://` in front and no path after.
+
+For an `https` rule the gateway reads the request, which is what lets it
+enforce rules about the request itself. You already set Carol up to trust
+the gateway for exactly this.
 
 ## Your turn
 
-`egress-policy.yaml` is open in the editor. Write one rule that allows HTTPS
-to {{MODEL_SERVICE}}, whose host is `{{MODEL_HOST}}`.
+`egress-policy.yaml` is open in the editor, with `rules:` already written.
+Under it, write one `https` rule in the format above, with a single
+hostname: `{{MODEL_HOST}}`, the host of {{MODEL_SERVICE}}.
 
 Give the policy to Carol:
 

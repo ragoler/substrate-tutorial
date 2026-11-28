@@ -26,9 +26,11 @@ from . import config
 from .environment import command_env, redact
 
 
-def run(argv: list[str], timeout: float = 30) -> subprocess.CompletedProcess:
+def run(argv: list[str], timeout: float = 30, input: str | None = None) -> subprocess.CompletedProcess:
     """Runs a command and captures its output. Never raises for a failing command."""
     try:
+        if input is not None:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=command_env(), input=input)
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout, env=command_env(), stdin=subprocess.DEVNULL
         )

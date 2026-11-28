@@ -47,7 +47,6 @@ button { cursor: pointer; border-radius: 6px; border: 1px solid var(--line); bac
 button:disabled { opacity: 0.55; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 button.ghost:hover, button.link:hover { background: var(--wash); }
-button.small { padding: 3px 9px; font-size: 13px; }
 button.danger { color: var(--bad); border-color: #e3b5b1; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 4px; font-size: 13px; }
 input, select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: var(--paper); }
@@ -108,8 +107,11 @@ code { font-family: var(--mono); font-size: 0.92em; }
 
 .editor-pane { display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 2px; padding: 6px 8px 0; background: var(--wash); border-bottom: 1px solid var(--line); min-height: 36px; overflow-x: auto; }
-.tabs button { border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: none; font-family: var(--mono); font-size: 13px; padding: 5px 12px; }
-.tabs button.active { background: var(--paper); border-color: var(--line); margin-bottom: -1px; }
+.tabs .tab { display: flex; align-items: center; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; flex: none; }
+.tabs .tab.active { background: var(--paper); border-color: var(--line); margin-bottom: -1px; }
+.tabs .tab button { border: none; background: none; font-family: var(--mono); font-size: 13px; padding: 5px 12px; }
+.tabs .tab .close { padding: 0 5px; margin: 0 5px 0 -8px; border-radius: 4px; color: var(--muted); font-size: 15px; line-height: 1.3; }
+.tabs .tab .close:hover { background: var(--line); color: var(--ink); }
 .tabs select { margin: 0 0 4px auto; font-size: 13px; padding: 2px 6px; }
 .editor-host { flex: 1; min-height: 0; position: relative; }
 .editor-host .CodeMirror { position: absolute; inset: 0; height: auto; font-family: var(--mono); font-size: 13px; }
@@ -131,6 +133,8 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .console-output .dim { color: #66758a; }
 .console-output .err { color: #ff9c8f; }
 .console-output .note { color: #d9c27a; }
+.console-output .explain { border: none; background: none; padding: 0; margin: 2px 0 6px; font: inherit; color: #8c9bb0; text-decoration: underline dotted; }
+.console-output .explain:hover { color: var(--console-ink); }
 .console-input { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid #232c38; }
 .console-input .prompt { color: #7f8ea3; font-family: var(--mono); }
 .console-input input { flex: 1; background: transparent; border: none; outline: none; color: var(--console-ink); font: 13px var(--mono); padding: 4px 0; }
@@ -154,6 +158,8 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .message.user { background: var(--wash); align-self: flex-end; }
 .message.notice { color: var(--muted); font-size: 13px; padding: 2px 4px; }
 .message.error { background: #fdecea; color: var(--bad); }
+.step-mark { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.step-mark::before, .step-mark::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .message .who { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 2px; }
 .tutor-input { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); }
 .tutor-input input { flex: 1; min-width: 0; }

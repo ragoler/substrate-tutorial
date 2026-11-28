@@ -28,8 +28,9 @@ actor.
 
 Add the endpoint the probe will call:
 
-- A `GET` to `/readyz` answers with status 200. The body can be anything,
-  for example `{"ready": true}`.
+- A `GET` to `/readyz` answers with status 200. The body can be anything.
+  In Python, `{"ready": True}` is a good choice. `send_json` turns it into
+  the JSON `{"ready": true}`, so a lowercase `true` is what `curl` shows.
 - Probes must not change the conversation. The history stays as it was.
 
 A real program might return 503 from `/readyz` until it has loaded a model

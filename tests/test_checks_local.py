@@ -106,6 +106,29 @@ def test_history_kept_in_a_file_is_rejected(chapter):
     assert not results.passed and "process memory" in results[-1].label
 
 
+def test_model_step_accepts_a_message_recorded_before_the_reply(chapter, pushed_images):
+    # Step 3 lets the learner record the user's message before or after asking for the reply.
+    step = _put(chapter, "11-a-real-model", "solution")
+    source = workspace.read("agent.py")
+    before = '        reply = think(message)\n        history.append({"role": "user", "text": message})\n'
+    after = '        history.append({"role": "user", "text": message})\n        reply = think(message)\n'
+    assert before in source
+    workspace.write("agent.py", source.replace(before, after))
+    results = checks.run(step.check, config.Settings())
+    assert results.passed, [r for r in results if not r.ok]
+
+
+def test_history_in_the_models_shape_is_rejected(chapter, pushed_images):
+    # Later steps read /history as {"role": "user" or "agent", "text": ...}.
+    step = _put(chapter, "11-a-real-model", "solution")
+    source = workspace.read("agent.py")
+    changed = source.replace('history.append({"role": "agent", "text": reply})', 'history.append({"role": "model", "parts": [{"text": reply}]})')
+    assert changed != source
+    workspace.write("agent.py", changed)
+    results = checks.run(step.check, config.Settings())
+    assert [r.label for r in results if not r.ok and "recorded as before" in r.label]
+
+
 def test_key_in_code_is_rejected(chapter, pushed_images):
     step = _put(chapter, "11-a-real-model", "solution")
     workspace.write("agent.py", workspace.read("agent.py").replace('os.environ.get("GEMINI_API_KEY", "placeholder")', '"hard-coded-key"'))

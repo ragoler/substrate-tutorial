@@ -14,3 +14,5 @@ steps:
   - 12-denied-by-default
   - 13-egress-policy
   - 14-inject-the-key
+  # A closing page. It has no check, so it is not counted as a step.
+  - 15-what-you-learned

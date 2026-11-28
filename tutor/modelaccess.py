@@ -150,6 +150,38 @@ def write_credential_file(access: ModelAccess) -> None:
         config.save_gemini_api_key(key)
 
 
+# A Vertex access token lasts about an hour. Renewing at this interval leaves a wide margin.
+SECRET_RENEWAL_SECONDS = 30 * 60
+
+
+def renew_secret(settings: Settings) -> str:
+    """Puts a fresh Vertex access token into the learner's Secret, in place. Says what it did.
+
+    The Secret is updated, never deleted, so there is no moment without a
+    credential. Substrate's credential provider rereads Secrets every few
+    seconds. Does nothing for an API key, which does not expire, and nothing
+    until the learner has created the Secret.
+    """
+    from . import cluster  # cluster imports this package's environment helpers
+
+    access = resolve(settings)
+    if access.mode != VERTEX or not settings.cluster:
+        return "not needed"
+    where = ("-n", config.SECRET_NAMESPACE)
+    if cluster.kubectl("get", "secret", config.SECRET_NAME, *where, timeout=15).returncode != 0:
+        return "no secret yet"
+    try:
+        write_credential_file(access)
+    except ModelAccessError as err:
+        return f"failed: {err}"
+    source = f"--from-file={config.SECRET_KEY}={config.VERTEX_TOKEN_FILE}"
+    manifest = cluster.kubectl("create", "secret", "generic", config.SECRET_NAME, *where, source, "--dry-run=client", "-o", "yaml")
+    if manifest.returncode != 0:
+        return f"failed: {cluster.error_text(manifest)}"
+    applied = cluster.run(["kubectl", "apply", "-f", "-"], input=manifest.stdout)
+    return "renewed" if applied.returncode == 0 else f"failed: {cluster.error_text(applied)}"
+
+
 def secrets_to_redact() -> list[str]:
     """Every form of the credential that must not reach the page or the tutor model."""
     found = []

@@ -39,13 +39,17 @@ CREDENTIAL = os.environ.get("{{CREDENTIAL_ENV}}", "placeholder")
 history = []
 
 
-def call_model(contents):
-    """Sends a conversation to the model and returns its reply as text.
-
-    contents is a list such as
-    [{"role": "user", "parts": [{"text": "hello"}]},
-     {"role": "model", "parts": [{"text": "hi there"}]}]
-    """
+def ask_model(message):
+    """Sends the conversation so far and the new message to the model. Returns its reply."""
+    # Gemini wants each entry as {"role": ..., "parts": [{"text": ...}]}, and
+    # calls the agent's side of the conversation "model".
+    contents = [
+        {"role": "user" if entry["role"] == "user" else "model", "parts": [{"text": entry["text"]}]}
+        for entry in history
+    ]
+    # Add the new message, unless the history already ends with it.
+    if not contents or contents[-1]["role"] != "user":
+        contents.append({"role": "user", "parts": [{"text": message}]})
     request = urllib.request.Request(
         MODEL_URL,
         data=json.dumps({"contents": contents}).encode(),
@@ -63,13 +67,8 @@ def call_model(contents):
 
 
 def think(message):
-    """Returns the agent's reply to one message, given the conversation so far."""
-    contents = []
-    for entry in history:
-        role = "user" if entry["role"] == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": entry["text"]}]})
-    contents.append({"role": "user", "parts": [{"text": message}]})
-    return call_model(contents)
+    """Returns the agent's reply to one message."""
+    return ask_model(message)
 
 
 class Handler(BaseHTTPRequestHandler):

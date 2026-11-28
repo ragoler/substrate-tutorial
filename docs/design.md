@@ -110,9 +110,11 @@ checks ask `modelaccess` what to expect, so one set of lessons serves both.
 
 A Vertex AI access token lasts about an hour. The runner fetches a fresh one
 whenever the learner starts the agent locally or makes a Secret from the
-credential file. The last lesson shows the learner how to replace the Secret
-when the token expires, which is also a demonstration of why the credential
-lives outside the actor.
+credential file. Once the learner has made the Secret, the runner also puts
+a fresh token into it every 30 minutes and at each start. It updates the
+Secret in place, never deleting it, so the actor is never without a
+credential. The last lesson explains this, which is also a demonstration of
+why the credential lives outside the actor.
 
 ## The console
 

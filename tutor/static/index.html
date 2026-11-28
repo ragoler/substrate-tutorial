@@ -19,7 +19,8 @@ limitations under the License.
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Substrate Tutorial</title>
-  <link rel="icon" href="data:,">
+  <!-- The face of Yolo the octopus, cropped from the Agent Substrate logo by Nan Hockin (Apache-2.0 or CC-BY-4.0). -->
+  <link rel="icon" type="image/png" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/vendor/codemirror/codemirror.min.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -47,8 +48,8 @@ limitations under the License.
           <h1 id="step-title"></h1>
         </div>
         <div class="step-nav">
-          <button id="prev-button" class="ghost small">Back</button>
-          <button id="next-button" class="ghost small">Next</button>
+          <button class="ghost prev-button">Back</button>
+          <button class="ghost next-button">Next</button>
         </div>
       </div>
       <article class="lesson" id="lesson"></article>
@@ -57,6 +58,9 @@ limitations under the License.
           <button id="check-button" class="primary">Check my work</button>
           <button id="hint-button" class="ghost">Hint</button>
           <button id="solution-button" class="ghost" hidden>Show a solution</button>
+          <div class="spacer"></div>
+          <button class="ghost prev-button">Back</button>
+          <button class="ghost next-button">Next</button>
         </div>
         <ul class="results" id="results"></ul>
       </div>
@@ -83,7 +87,7 @@ limitations under the License.
           <form class="console-input" id="console-form" autocomplete="off">
             <span class="prompt">$</span>
             <input id="console-input" spellcheck="false" placeholder="Type a command, or click one in the lesson" aria-label="Console command">
-            <button id="console-stop" class="ghost small" type="button" hidden>Stop</button>
+            <button id="console-stop" class="ghost" type="button" hidden>Stop</button>
           </form>
         </div>
         <div class="tutor-pane">
@@ -91,7 +95,7 @@ limitations under the License.
           <div class="tutor-messages" id="tutor-messages" aria-live="polite"></div>
           <form class="tutor-input" id="tutor-form" autocomplete="off">
             <input id="tutor-input" placeholder="Ask the tutor about this step" aria-label="Question for the tutor">
-            <button class="primary small" type="submit">Ask</button>
+            <button class="primary" type="submit">Ask</button>
           </form>
         </div>
       </div>

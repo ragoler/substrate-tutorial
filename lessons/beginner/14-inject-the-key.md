@@ -38,7 +38,7 @@ kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-fil
 {{#if VERTEX}}
 The file holds an access token the tutorial fetched just now with your
 gcloud credentials. A token like this stops working after about an hour.
-The end of this step shows how to replace it.
+The tutorial renews it for you, as the end of this step explains.
 {{/if}}
 
 ## 2. Your atespace may use it
@@ -129,34 +129,31 @@ She woke up, remembered the conversation, and asked the model, which
 answered with your name.
 
 {{#if VERTEX}}
-## When the token expires
+## The token renews itself
 
-In about an hour Carol's replies will turn into `[model error] HTTP 401`.
-The fix shows why keeping the credential outside the actor matters. Replace
-the Secret, and nothing else:
+An access token stops working after about an hour. Deleting the Secret and
+creating it again would fix that, but Carol would have no credential in
+between. So the tutorial does what a real service does: every 30 minutes,
+and each time it starts, it puts a fresh token into the same Secret. The
+Secret is updated in place and never deleted, the way `kubectl apply`
+updates an object.
 
-```console
-kubectl delete secret {{SECRET_NAME}} -n {{SECRET_NAMESPACE}}
-```
+Substrate's credential provider rereads Secrets every ten seconds, so the
+gateway picks up the new token on its own. Carol keeps answering throughout.
+Nobody rebuilt the image, changed the template, or restarted the actor. That
+is what keeping the credential outside the actor buys you.
 
-```console
-kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-file={{SECRET_KEY}}={{CREDENTIAL_FILE}}
-```
+If the tutorial was stopped for more than an hour, Carol's first replies
+may be `[model error] HTTP 401`. Starting the tutorial renews the token, and
+she works again within a minute.
 
-The tutorial puts a fresh token in that file each time you run the command.
-Within about ten seconds Carol works again. You did not rebuild the image,
-change the template, or restart the actor. A real service would do the same
-with a credential that renews itself.
+Outside a tutorial you would not keep a one-hour token in a Secret. You
+would store a long-lived API key there, or store nothing: the gateway can
+inject a signed identity for the actor, called an actor JWT, which a cloud
+provider can be set up to trust.
 {{/if}}
 
-## What you built
+## Finish
 
-A chat agent in plain Python, running on Substrate, where:
-
-- every user gets a private copy with its own memory,
-- a copy uses hardware only while it is busy and wakes in a fraction of a
-  second,
-- it can reach one host on the internet and nothing else,
-- and its {{CREDENTIAL}} is added by the gateway, out of the agent's reach.
-
-Press **Check my work** to finish the chapter.
+Press **Check my work**. Then press **Next** for a summary of what you
+built, the commands worth keeping, and where to go from here.

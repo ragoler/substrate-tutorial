@@ -14,6 +14,8 @@
 
 """Loads chapters: ordered steps written in markdown, plus the files each step uses.
 
+A step with no check in its front matter is a page to read, with no exercise.
+
 A chapter directory holds chapter.yaml, one markdown file per step, and
 files/<step-id>/{start,solution}/ with the state of the learner's files at the
 start and at the end of each step. A file a step does not list carries over
@@ -56,6 +58,11 @@ class Step:
     body: str
     needs_cluster: bool = True
 
+    @property
+    def is_page(self) -> bool:
+        """A page to read, such as the chapter's summary: no exercise and no check."""
+        return not self.check
+
 
 @dataclass
 class Chapter:
@@ -63,6 +70,11 @@ class Chapter:
     title: str
     directory: Path
     steps: list[Step] = field(default_factory=list)
+
+    @property
+    def exercises(self) -> list[Step]:
+        """The steps that have a check. Pages are not counted or numbered."""
+        return [step for step in self.steps if not step.is_page]
 
     def step(self, step_id: str) -> Step:
         for step in self.steps:
@@ -104,7 +116,7 @@ def load_chapter(chapter_id: str = "beginner") -> Chapter:
     chapter = Chapter(id=chapter_id, title=outline["title"], directory=directory)
     for index, step_id in enumerate(outline["steps"]):
         meta, body = _split_front_matter(directory / f"{step_id}.md")
-        missing = {"title", "part", "summary", "check"} - meta.keys()
+        missing = {"title", "part", "summary"} - meta.keys()
         if missing:
             raise LessonError(f"{step_id}: front matter is missing {sorted(missing)}")
         chapter.steps.append(
@@ -115,7 +127,7 @@ def load_chapter(chapter_id: str = "beginner") -> Chapter:
                 part=meta["part"],
                 summary=meta["summary"],
                 files=list(meta.get("files", [])),
-                check=meta["check"],
+                check=meta.get("check", ""),
                 hints=list(meta.get("hints", [])),
                 body=body,
                 needs_cluster=bool(meta.get("needs_cluster", True)),

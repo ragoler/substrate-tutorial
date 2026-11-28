@@ -37,6 +37,12 @@ How to help:
 - Guide before you solve. Name the cause and point at what to change or look at. \
 Give the exact line or command only when the learner asks for it directly, or \
 when the attempts count shows they have failed three or more times.
+- Each <file> block is that file as it is saved right now. Trust it over anything \
+older: console output, check results, and earlier turns of this conversation may \
+describe a previous version. Never say a file lacks something its <file> block shows.
+- The cluster views show what has been applied to the cluster. Editing a file \
+changes nothing there until the learner applies it again. When a file and the \
+cluster disagree, say that the file is newer and name the command that applies it.
 - Ground every statement in the evidence. If the evidence does not show the \
 cause, say so and name the one command that would show it.
 - Use only the commands, fields, and facts in the reference below and in the \
@@ -127,8 +133,10 @@ policy for that hostname. A new policy takes about five seconds to apply.
 - "[model error] HTTP 400 ... API key not valid" (Gemini API) or "[model error] HTTP 401" \
 (Vertex AI): the request reaches Google but carries the placeholder. The policy has no \
 replaceHeaders yet, or its header name or prefix does not match. With Vertex AI, an HTTP 401 \
-after it worked for a while means the access token in the Secret expired: delete the Secret and \
-create it again with the lesson's command, which fetches a fresh token.
+after it worked for a while means the access token in the Secret expired. The tutorial renews \
+it in place every 30 minutes while it runs and when it starts, so this happens only after the \
+tutorial was stopped for a while: it clears within a minute of starting. Deleting the Secret and \
+creating it again with the lesson's command also puts in a fresh token.
 - "[model error] HTTP 403" after adding replaceHeaders: the credential provider refused. The \
 k8s-credential-provider-namespace-policy ConfigMap does not list the atespace and namespace, or the provider was not restarted after the change.
 - Certificate verification errors: SSL_CERT_FILE does not point at the mounted trust bundle file.
@@ -162,9 +170,9 @@ def build_context(
         parts.append("<check_results>The learner has not run the checks on this step yet.</check_results>")
     parts.append("<evidence>")
     for name, content in files.items():
-        parts.append(f'<file name="{name}">\n{_clip(content, 6000)}\n</file>')
+        parts.append(f'<file name="{name}" state="as saved right now">\n{_clip(content, 6000)}\n</file>')
     if console:
-        parts.append("<console>")
+        parts.append('<console order="oldest first" note="earlier output may show files and cluster state that have changed since">')
         for entry in console:
             state = "still running" if entry["running"] else f"exit code {entry['exit_code']}"
             parts.append(f"$ {entry['command']}   ({state})\n{_clip(entry['output'], 2000)}")
@@ -184,6 +192,19 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit // 2] + "\n... (middle left out) ...\n" + text[-limit // 2 :]
+
+
+def explain_task(command: str, shown: str, outcome: str) -> str:
+    """The request behind the console's Explain button: one command and what the console showed for it."""
+    return redact(
+        f"The learner pressed Explain in the console, about this command:\n"
+        f"<evidence>\n$ {_clip(command, 500)}   ({outcome})\n{_clip(shown, 6000) or '(no output)'}\n</evidence>\n"
+        "Explain what the command does and what its result shows, and how it relates to this step. "
+        "When the result lists several things, say in a few words what each one is, as a short list, "
+        "and what the columns mean. If the command failed or was refused, say why and what to try. "
+        "Stay close to what is shown. For this answer you may use up to 200 words. "
+        "Do not judge whether the step is done."
+    )
 
 
 FEEDBACK_TASK = """\

@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -67,6 +67,14 @@ class StepRequest(BaseModel):
 class AskRequest(BaseModel):
     step: str
     question: str
+
+
+class ExplainRequest(BaseModel):
+    step: str
+    job: str = ""
+    # For a command the console refused to run, which has no job: the command and the refusal.
+    command: str = ""
+    message: str = ""
 
 
 class SettingsRequest(BaseModel):
@@ -117,9 +125,20 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     conversations: dict[str, list[Message]] = {}
     setup: dict[str, SetupRun | None] = {"run": None}
 
+    async def keep_secret_fresh() -> None:
+        """Renews the access token in the learner's Secret, now and then while the tutorial runs."""
+        while True:
+            try:
+                await asyncio.to_thread(modelaccess.renew_secret, Settings.load())
+            except Exception:  # a renewal that fails must not stop the next one
+                pass
+            await asyncio.sleep(modelaccess.SECRET_RENEWAL_SECONDS)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        renewal = asyncio.create_task(keep_secret_fresh())
         yield
+        renewal.cancel()
         if setup["run"]:
             await setup["run"].cancel()
         await jobs.stop_all()
@@ -148,12 +167,15 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
+        if path.startswith("/static/"):
+            # Ask before reusing a copy, so the page and its script never come from different versions.
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.get("/")
     async def index():
         # The page holds no secrets. It can do nothing until it has a session.
-        return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+        return HTMLResponse(_versioned_page(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/session")
     async def open_session(body: SessionRequest):
@@ -213,6 +235,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
                         "part": s.part,
                         "summary": s.summary,
                         "passed": saved["steps"].get(s.id, {}).get("passed", False),
+                        "page": s.is_page,
                     }
                     for s in chapter.steps
                 ],
@@ -283,8 +306,10 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         entry = progress.load()["steps"].get(step.id, {})
         return {
             "id": step.id,
-            "number": step.index + 1,
-            "total": len(chapter.steps),
+            # A page, such as the closing summary, has no number and is not counted.
+            "number": None if step.is_page else chapter.exercises.index(step) + 1,
+            "total": len(chapter.exercises),
+            "page": step.is_page,
             "title": step.title,
             "part": step.part,
             "html": lessons.render(step, values),
@@ -408,6 +433,8 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     @app.post("/api/check")
     async def run_check(body: StepRequest):
         step = step_or_404(body.step)
+        if step.is_page:
+            raise HTTPException(400, "This page has nothing to check.")
         settings = Settings.load()
         if step.needs_cluster and not settings.cluster:
             raise HTTPException(409, "Set up a cluster first.")
@@ -471,6 +498,24 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         if not question:
             raise HTTPException(400, "Ask a question first.")
         return await ask_tutor(step_or_404(body.step), f"The learner asks: {question[:4000]}", question[:4000])
+
+    @app.post("/api/tutor/explain")
+    async def tutor_explain(body: ExplainRequest):
+        """Asks the tutor about one console command and what the console showed for it."""
+        step = step_or_404(body.step)
+        if body.job:
+            job = jobs.get(body.job)
+            if not job:
+                raise HTTPException(404, "The console no longer keeps that command's output. Run it again.")
+            command = job.command.display
+            outcome = "still running" if job.running else f"exit code {job.exit_code}"
+            task = prompts.explain_task(command, job.output[-6000:], outcome)
+        elif body.command.strip():
+            command = body.command.strip()[:500]
+            task = prompts.explain_task(command, body.message[:2000], "the console refused to run it")
+        else:
+            raise HTTPException(400, "Run a command in the console first.")
+        return await ask_tutor(step, task, f"I asked you to explain this console command: {command}")
 
     # Setup ----------------------------------------------------------------------
 
@@ -538,6 +583,19 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         return start_setup("teardown", steps)
 
     return app
+
+
+def _versioned_page() -> str:
+    """The page, with its own script and styles named by when they last changed.
+
+    A browser that kept an older copy of either file then fetches the new one,
+    so the page never runs with a script from a different version.
+    """
+    page = (config.STATIC_DIR / "index.html").read_text()
+    for name in ("app.js", "style.css", "favicon.png"):
+        version = int((config.STATIC_DIR / name).stat().st_mtime)
+        page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={version}"')
+    return page
 
 
 def _merge(messages: list[Message]) -> list[Message]:

@@ -5,15 +5,14 @@ summary: Replace the stand-in reply with a call to Gemini.
 files: [agent.py, Dockerfile]
 check: a_real_model
 hints:
-  - "The credential line is `CREDENTIAL = os.environ.get(\"{{CREDENTIAL_ENV}}\", \"placeholder\")`."
-  - "In `think()`, turn each history entry into `{\"role\": ..., \"parts\": [{\"text\": entry[\"text\"]}]}`. Gemini calls the agent's role `model`, so map `agent` to `model`. Then add the new message as a `user` entry and return `call_model(contents)`."
+  - "Paste the whole block above `def think(message):`. It needs no changes."
+  - "In `think()`, the line that returns the reply becomes `return ask_model(message)`. Leave the lines that add to `history` where they are."
   - "Build and push with the tag `v2` this time: `{{REGISTRY}}/{{IMAGE_NAME}}:v2`."
 ---
 ## Give the agent a brain
 
 So far `think()` only repeats what it hears. Now it will ask a real model,
-Gemini, through {{MODEL_SERVICE}}. It sends the whole conversation each time,
-so the model has context.
+Gemini, through {{MODEL_SERVICE}}.
 
 {{#if VERTEX}}
 You reach Gemini with your Google Cloud credentials, so there is no key to
@@ -30,9 +29,12 @@ file on your machine and never shows it again.
 
 ## Your turn
 
-1. Add this helper to `agent.py`, above `think()`. It makes the HTTPS call
-   and turns any failure into a reply that starts with `[model error]`, so
-   you can see what went wrong by chatting:
+The Python for this step is written for you. There are two things to do.
+
+1. Copy this block into `agent.py`, above `think()`. `ask_model()` sends the
+   conversation so far and the new message to Gemini, and returns the reply.
+   If the call fails, the reply starts with `[model error]`, so you can see
+   what went wrong by chatting.
 
 ```python
 import urllib.error
@@ -44,16 +46,22 @@ MODEL_URL = os.environ.get(
     "MODEL_URL",
     f"{{MODEL_URL_FSTRING}}",
 )
-CREDENTIAL = "TODO"
+# On your own machine the {{CREDENTIAL}} comes from the environment. On Substrate
+# there is none in the actor, so the agent sends the word "placeholder".
+CREDENTIAL = os.environ.get("{{CREDENTIAL_ENV}}", "placeholder")
 
 
-def call_model(contents):
-    """Sends a conversation to the model and returns its reply as text.
-
-    contents is a list such as
-    [{"role": "user", "parts": [{"text": "hello"}]},
-     {"role": "model", "parts": [{"text": "hi there"}]}]
-    """
+def ask_model(message):
+    """Sends the conversation so far and the new message to the model. Returns its reply."""
+    # Gemini wants each entry as {"role": ..., "parts": [{"text": ...}]}, and
+    # calls the agent's side of the conversation "model".
+    contents = [
+        {"role": "user" if entry["role"] == "user" else "model", "parts": [{"text": entry["text"]}]}
+        for entry in history
+    ]
+    # Add the new message, unless the history already ends with it.
+    if not contents or contents[-1]["role"] != "user":
+        contents.append({"role": "user", "parts": [{"text": message}]})
     request = urllib.request.Request(
         MODEL_URL,
         data=json.dumps({"contents": contents}).encode(),
@@ -70,14 +78,20 @@ def call_model(contents):
         return f"[model error] {type(err).__name__}: {err}"
 ```
 
-2. Set `CREDENTIAL`. Read it from the environment variable
-   `{{CREDENTIAL_ENV}}`, and when that variable is not set, use the literal
-   word `placeholder`. The reason for the placeholder becomes clear in three
-   steps.
+2. In `think()`, make the reply come from the model. Replace the stand-in
+   sentence with a call to `ask_model(message)`:
 
-3. Rewrite `think()`. Build `contents` from the history, add the new
-   message as the last `user` entry, and return what `call_model()` gives
-   back. Gemini calls the agent's side of the conversation `model`.
+```python
+    return ask_model(message)
+```
+
+   Change nothing else. The agent still records the conversation in
+   `history` the same way.
+
+One line in the block matters for the rest of the course: `CREDENTIAL`. The
+agent reads its {{CREDENTIAL}} from the environment variable
+`{{CREDENTIAL_ENV}}`, and sends the word `placeholder` when that variable is
+not set. The next three steps are about that placeholder.
 
 ## Try it on your machine
 
@@ -110,3 +124,10 @@ docker push {{REGISTRY}}/{{IMAGE_NAME}}:v2
 
 Notice that the {{CREDENTIAL}} is not in the image and not in the code. Keep
 it that way. Press **Check my work**.
+
+## What happens to version 2
+
+Nothing runs this image yet. Your actors still come from the first
+template, which names version 1, and a template cannot be changed. In the
+next step you write a second template that names version 2, and create a
+new actor from it.

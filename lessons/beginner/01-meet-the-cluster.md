@@ -39,9 +39,37 @@ namespace. List them:
 kubectl get pods -n ate-system
 ```
 
-You do not need to know these yet. Two names will come up again:
-`ate-api-server` is the control plane that keeps track of actors, and
-`atenet-router` is the door that requests for actors come through.
+Each name in the list starts with the part of Substrate that pod belongs to.
+The letters after it are added by Kubernetes and differ on every cluster.
+
+The two parts you will use most:
+
+- `ate-api-server` is the control plane. It keeps track of every actor and
+  decides which worker runs it. `kubectl ate` talks to it.
+- `atenet-router` is the way in. Requests for an actor arrive here and are
+  passed to the worker that runs it.
+
+The parts that do their work out of sight:
+
+- `ate-controller` starts and stops workers. You meet it when you add a
+  worker pool.
+- `atelet` runs once on every node. It saves actors when they are suspended
+  and restores them when they resume.
+- `atenet-egress` is the way out. Everything an actor sends to the internet
+  goes through it. The last steps of this course are about it.
+- `k8s-credential-provider` hands `atenet-egress` the secrets it adds to
+  outgoing requests, such as an API key.
+- `ate-idp-server` publishes the keys that let other services verify an
+  actor's identity. This course does not use it.
+- `postgres` is the database where `ate-api-server` keeps its records.
+
+On a local cluster you also see `rustfs`, which stores the saved actors, and
+`rustfs-bucket-init`, which ran once to prepare that storage and now shows
+`Completed`. On Google Cloud a storage bucket does that job, so these two are
+absent.
+
+There are no workers in the list. Workers run in a namespace of their own,
+and you create them a few steps from now.
 
 Substrate has its own command line, a `kubectl` plugin called `kubectl ate`.
 Ask it for the list of **atespaces**:

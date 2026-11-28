@@ -29,6 +29,7 @@ const state = {
   defaults: {},
   cluster: {},
   openFile: null,
+  extraTabs: [], // files opened from the menu, besides the step's own; they stay open across steps
   hintsShown: 0,
   running: null, // id of the foreground console command, if any
   history: [],
@@ -123,6 +124,9 @@ const editor = CodeMirror($("editor-host"), {
   extraKeys: {
     Tab: (cm) => (cm.somethingSelected() ? cm.indentSelection("add") : cm.replaceSelection(" ".repeat(cm.getOption("indentUnit")))),
     "Shift-Tab": (cm) => cm.indentSelection("subtract"),
+    // The editor saves as you type. Save keys write at once instead of opening the browser's own dialog.
+    "Cmd-S": () => saveNow(),
+    "Ctrl-S": () => saveNow(),
   },
 });
 const documents = new Map(); // file name -> CodeMirror.Doc
@@ -144,6 +148,7 @@ async function openFile(name, reload = false) {
     documents.set(name, CodeMirror.Doc(file.content, modeFor(name)));
   }
   state.openFile = name;
+  if (!state.step.files.includes(name) && !state.extraTabs.includes(name)) state.extraTabs.push(name);
   editor.swapDoc(documents.get(name));
   editor.setOption("indentUnit", name.endsWith(".py") ? 4 : 2);
   $("editor-host").hidden = false;
@@ -169,7 +174,8 @@ async function save(name) {
   if (!doc) return;
   try {
     await api(`/api/files/${encodeURIComponent(name)}`, { method: "PUT", body: { content: doc.getValue() } });
-    $("save-status").textContent = `${name} saved`;
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("save-status").textContent = `${name} saved automatically at ${time}`;
   } catch (err) {
     $("save-status").textContent = `Could not save ${name}: ${err.message}`;
   }
@@ -187,28 +193,77 @@ async function flushSave() {
   pendingSave = null;
 }
 
+async function saveNow() {
+  if (!state.openFile) return;
+  await flushSave();
+  await save(state.openFile);
+}
+
 editor.on("change", (_, change) => { if (change.origin !== "setValue") scheduleSave(); });
 
+// The step's own files come first and cannot be closed. Files opened from the
+// menu follow, each in a tab of its own with a close button.
+function tabNames() {
+  const files = state.step ? state.step.files : [];
+  return [...files, ...state.extraTabs.filter((name) => !files.includes(name))];
+}
+
 async function renderTabs() {
+  const existing = (await api("/api/files")).files;
+  const names = tabNames();
   const tabs = $("tabs");
   tabs.replaceChildren();
-  const files = state.step ? state.step.files : [];
-  const shown = new Set(files);
-  if (state.openFile) shown.add(state.openFile);
-  for (const name of shown) {
-    const button = element("button", name === state.openFile ? "active" : "", name);
-    button.addEventListener("click", () => openFile(name));
-    tabs.append(button);
+  for (const name of names) {
+    const tab = element("div", name === state.openFile ? "tab active" : "tab");
+    const open = element("button", "name", name);
+    open.addEventListener("click", () => openFile(name));
+    tab.append(open);
+    if (state.extraTabs.includes(name) && !state.step.files.includes(name)) {
+      const close = element("button", "close", "×");
+      close.title = `Close ${name}`;
+      close.setAttribute("aria-label", `Close ${name}`);
+      close.addEventListener("click", () => closeTab(name));
+      tab.append(close);
+    }
+    tabs.append(tab);
   }
-  const all = (await api("/api/files")).files.filter((name) => !shown.has(name));
-  if (all.length) {
+  const others = existing.filter((name) => !names.includes(name));
+  if (others.length) {
     const select = element("select");
     select.append(new Option("Open another file...", ""));
-    for (const name of all) select.append(new Option(name, name));
+    for (const name of others) select.append(new Option(name, name));
     select.addEventListener("change", () => select.value && openFile(select.value));
     tabs.append(select);
   }
-  return all;
+  return others;
+}
+
+async function closeTab(name) {
+  await flushSave();
+  const names = tabNames();
+  const index = names.indexOf(name);
+  state.extraTabs = state.extraTabs.filter((other) => other !== name);
+  documents.delete(name); // opening it again reads the file afresh
+  if (state.openFile !== name) {
+    renderTabs();
+    return;
+  }
+  const neighbor = names[index + 1] || names[index - 1];
+  if (neighbor) await openFile(neighbor);
+  else await showEmptyEditor();
+}
+
+// For a step with no files of its own, while no other file is open.
+async function showEmptyEditor() {
+  state.openFile = null;
+  $("editor-host").hidden = true;
+  $("editor-empty").hidden = false;
+  document.querySelector(".work-pane").classList.add("no-files");
+  const others = await renderTabs();
+  const available = [...tabNames(), ...others];
+  const holder = $("other-files");
+  holder.replaceChildren();
+  if (available.length) holder.append("Your files so far: " + available.join(", ") + ". Open one from the tabs or the menu above.");
 }
 
 // Lesson ----------------------------------------------------------------------
@@ -255,12 +310,13 @@ function renderOutline() {
       group.label = part;
       select.append(group);
     }
-    group.append(new Option(`${step.passed ? "✓ " : ""}${index + 1}. ${step.title}`, step.id));
+    group.append(new Option(step.page ? step.title : `${step.passed ? "✓ " : ""}${index + 1}. ${step.title}`, step.id));
   });
   if (state.step) select.value = state.step.id;
   const progress = $("progress");
   progress.replaceChildren();
   for (const step of state.steps) {
+    if (step.page) continue; // a page to read is not a step to pass
     const mark = element("i", [step.passed ? "passed" : "", state.step && step.id === state.step.id ? "current" : ""].join(" ").trim());
     mark.title = step.title;
     progress.append(mark);
@@ -276,8 +332,21 @@ function renderResults(results, passed) {
     if (result.detail) item.append(element("span", "detail", result.detail));
     list.append(item);
   }
-  const summary = element("li", `summary ${passed ? "ok" : ""}`, passed ? "This step is done. Go on to the next one." : "Not there yet. Fix the first item marked with a cross and check again.");
+  const done = state.step.next ? "This step is done. Press Next to go on." : "This step is done. That was the last one: you have finished the chapter.";
+  const summary = element("li", `summary ${passed ? "ok" : ""}`, passed ? done : "Not there yet. Fix the first item marked with a cross and check again.");
   list.append(summary);
+  if (passed) summary.scrollIntoView({ block: "nearest" });
+}
+
+// Back and Next sit above the lesson and again beside Check my work. Next stands out once the step is passed.
+function renderNav() {
+  const step = state.step;
+  for (const button of document.querySelectorAll(".prev-button")) button.disabled = !step.previous;
+  for (const button of document.querySelectorAll(".next-button")) {
+    button.disabled = !step.next;
+    button.classList.toggle("primary", Boolean(step.passed && step.next));
+    button.classList.toggle("ghost", !(step.passed && step.next));
+  }
 }
 
 async function loadStep(id) {
@@ -295,38 +364,31 @@ async function loadStepContent(id) {
   const step = await api(`/api/steps/${id}`);
   state.step = step;
   state.hintsShown = 0;
+  const viewed = state.openFile;
   state.openFile = null;
-  $("step-meta").textContent = `Step ${step.number} of ${step.total} · ${step.part}`;
+  $("step-meta").textContent = step.page ? step.part : `Step ${step.number} of ${step.total} · ${step.part}`;
+  // A page to read has nothing to check.
+  $("check-button").hidden = step.page;
   $("step-title").textContent = step.title;
   const lesson = $("lesson");
   lesson.innerHTML = step.html; // rendered by the server from the repository's lesson files
   decorateLesson(lesson);
   lesson.scrollTop = 0;
   renderResults(step.results, step.passed && step.results);
-  $("prev-button").disabled = !step.previous;
-  $("next-button").disabled = !step.next;
+  renderNav();
   $("hint-button").hidden = step.hints === 0;
   $("hint-button").disabled = false;
   $("hint-button").textContent = "Hint";
   $("solution-button").hidden = !(step.files.length && (step.passed || step.attempts >= 2));
   $("reset-button").hidden = step.files.length === 0;
-  $("tutor-messages").replaceChildren();
-  tutorNotice(state.tutor.available
-    ? "Press Check my work and I will look at what you did. You can also ask me anything about this step."
-    : state.tutor.reason);
+  markStepInTutor(step);
   await flushSave();
   for (const name of step.files) documents.delete(name);
-  document.querySelector(".work-pane").classList.toggle("no-files", step.files.length === 0);
-  if (step.files.length) {
-    await openFile(step.files[0], true);
-  } else {
-    $("editor-host").hidden = true;
-    $("editor-empty").hidden = false;
-    const others = await renderTabs();
-    const holder = $("other-files");
-    holder.replaceChildren();
-    if (others.length) holder.append("Your files so far: " + others.join(", ") + ". Open one from the menu above.");
-  }
+  // A step with no files of its own keeps showing a file the learner opened, if any.
+  const kept = state.extraTabs.includes(viewed) ? viewed : state.extraTabs[state.extraTabs.length - 1];
+  if (step.files.length) await openFile(step.files[0], true);
+  else if (kept) await openFile(kept);
+  else await showEmptyEditor();
   const outline = state.steps.find((s) => s.id === id);
   if (outline) outline.passed = step.passed;
   renderOutline();
@@ -361,6 +423,29 @@ function setRunning(job) {
   if (!job) $("console-input").focus();
 }
 
+// Ends a command's output with a link that asks the tutor about that command.
+// `about` names it for the server: { command, job } or, for a refused command, { command, message }.
+function offerExplanation(about) {
+  const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+  if (!consoleAtLineStart) output.append("\n");
+  consoleAtLineStart = true;
+  const link = element("button", "explain", "Explain this");
+  link.type = "button";
+  link.title = "Ask the tutor what this command and its output mean";
+  link.addEventListener("click", () => {
+    const mine = element("div", "message user", "Explain: ");
+    mine.append(element("code", "", about.command));
+    $("tutor-messages").append(mine);
+    if (!state.tutor.available) {
+      tutorNotice(state.tutor.reason);
+      return;
+    }
+    tutorRequest("/api/tutor/explain", { step: state.step.id, ...about });
+  });
+  output.append(link, "\n");
+  if (atBottom) output.scrollTop = output.scrollHeight;
+}
+
 async function runCommand(text) {
   const command = text.trim();
   if (!command) return;
@@ -379,12 +464,17 @@ async function runCommand(text) {
     response = await api("/api/run", { method: "POST", body: { command }, raw: true });
   } catch (err) {
     consoleWrite(`${err.message}\n`, "err");
+    offerExplanation({ command, message: err.message });
     return;
   }
+  let job = null;
   try {
     await readEvents(response, (event) => {
       // Also for a background command: the input waits until its first lines are shown.
-      if (event.type === "start") setRunning(event.job);
+      if (event.type === "start") {
+        setRunning(event.job);
+        job = event.job.id;
+      }
       else if (event.type === "out") consoleWrite(event.data);
       else if (event.type === "exit" && event.code !== 0) consoleWrite(`(exit code ${event.code})\n`, "err");
       else if (event.type === "background") {
@@ -396,6 +486,7 @@ async function runCommand(text) {
   } catch (err) {
     consoleWrite(`The connection to the runner was lost: ${err.message}\n`, "err");
   } finally {
+    if (job) offerExplanation({ command, job });
     setRunning(null);
     refreshJobs();
   }
@@ -465,6 +556,7 @@ async function checkWork() {
     renderOutline();
     if (state.step.id !== checked) return; // the learner moved on while the check ran
     state.step.passed = state.step.passed || result.passed;
+    renderNav();
     state.step.attempts = result.attempts;
     renderResults(result.results, result.passed);
     $("solution-button").hidden = !(state.step.files.length && (state.step.passed || result.attempts >= 2));
@@ -542,15 +634,38 @@ function tutorNotice(text, kind = "notice") {
   return message;
 }
 
+// The panel keeps the whole session, so the learner can scroll back. Each step
+// starts under a line with its name.
+function markStepInTutor(step) {
+  const messages = $("tutor-messages");
+  // A step the learner left without any exchange leaves no empty section behind.
+  while (messages.lastChild && messages.lastChild.matches(".step-mark, .intro")) messages.lastChild.remove();
+  messages.append(element("div", "step-mark", step.page ? step.title : `Step ${step.number} · ${step.title}`));
+  if (!messages.querySelector(".intro")) {
+    tutorNotice(!state.tutor.available ? state.tutor.reason : step.page
+      ? "Ask me anything about what you built."
+      : "Press Check my work and I will look at what you did. You can also ask me anything about this step.", "notice intro");
+  }
+  messages.scrollTop = messages.scrollHeight;
+}
+
 async function tutorRequest(path, body) {
   const waiting = tutorNotice("The tutor is looking at your work...");
+  // The tutor reads the files from disk: write the latest edit first.
+  await flushSave();
+  // The answer takes the place of the waiting note, so it stays under the step
+  // it belongs to even when the learner has moved on.
+  const settle = (message) => {
+    const messages = $("tutor-messages");
+    const last = waiting === messages.lastChild;
+    waiting.replaceWith(message);
+    if (last) messages.scrollTop = messages.scrollHeight;
+  };
   try {
     const answer = await api(path, { method: "POST", body });
-    waiting.remove();
-    if (state.step.id === body.step) tutorMessage("tutor", "Tutor", answer.html);
+    settle(tutorMessage("tutor", "Tutor", answer.html));
   } catch (err) {
-    waiting.remove();
-    if (state.step.id === body.step) tutorNotice(`The tutor could not answer: ${err.message}`, "error");
+    settle(tutorNotice(`The tutor could not answer: ${err.message}`, "error"));
   }
 }
 
@@ -776,8 +891,8 @@ $("check-button").addEventListener("click", checkWork);
 $("hint-button").addEventListener("click", showHint);
 $("solution-button").addEventListener("click", showSolution);
 $("reset-button").addEventListener("click", resetStep);
-$("prev-button").addEventListener("click", () => state.step.previous && loadStep(state.step.previous));
-$("next-button").addEventListener("click", () => state.step.next && loadStep(state.step.next));
+for (const button of document.querySelectorAll(".prev-button")) button.addEventListener("click", () => state.step.previous && loadStep(state.step.previous));
+for (const button of document.querySelectorAll(".next-button")) button.addEventListener("click", () => state.step.next && loadStep(state.step.next));
 $("step-select").addEventListener("change", (event) => loadStep(event.target.value));
 $("cluster-badge").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);

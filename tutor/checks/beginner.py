@@ -537,7 +537,21 @@ def a_real_model(settings: Settings) -> Results:
                     and pairs[0][1] == "my name is Ada"
                     and pairs[1][1] == "fake reply 1"
                     and pairs[2][1] == "what is my name?",
-                    f"The model received these (role, text) pairs: {pairs}.",
+                    f"The model received these (role, text) pairs: {pairs}. If a message appears twice, it was "
+                    "already in history when you added it to contents.",
+                )
+                status, body = agent.request("GET", "/history")
+                expected = [
+                    {"role": "user", "text": "my name is Ada"},
+                    {"role": "agent", "text": "fake reply 1"},
+                    {"role": "user", "text": "what is my name?"},
+                    {"role": "agent", "text": "fake reply 2"},
+                ]
+                results.expect(
+                    'The history is recorded as before, in {"role": "user" or "agent", "text": ...} entries',
+                    status == 200 and isinstance(body, dict) and body.get("history") == expected,
+                    f"Expected {json.dumps(expected)} but GET /history gave {json.dumps(body)[:500]}. "
+                    "Later steps read the history in this shape. Keep it, and build the list for the model separately.",
                 )
                 status, body = agent.request("POST", "/chat", {"message": "please fail"})
                 results.expect(

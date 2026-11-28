@@ -148,8 +148,8 @@ class Walk:
     # The chapter ---------------------------------------------------------------
 
     def walk(self) -> None:
-        for step in self.chapter.steps:
-            print(f"\n[{step.index + 1}/{len(self.chapter.steps)}] {step.title}")
+        for step in self.chapter.exercises:
+            print(f"\n[{step.index + 1}/{len(self.chapter.exercises)}] {step.title}")
             self.client.get(f"/api/steps/{step.id}").raise_for_status()
             getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
         if self.wrote_fake_key:

@@ -44,6 +44,9 @@ A chapter is a directory under `lessons/`:
 - `chapter.yaml` names the chapter and lists its steps in order.
 - Each step is one markdown file. Its front matter gives the title, the
   files to open in the editor, the name of its check, and its hints.
+- A step with no check is a page to read. It has no exercise, no Check
+  button, and no number, and it does not count toward the chapter's total.
+  The chapter ends with one, a summary of what was learned.
 - `files/<step>/start/` and `files/<step>/solution/` hold the learner's files
   as they should be at the start and at the end of the step. A file a step
   does not list carries over from the step before, so each version of a file
@@ -58,9 +61,10 @@ Repository files carry a license header. The runner strips it from the copy
 it gives the learner.
 
 To add a step: write the markdown file, add it to `chapter.yaml`, add its
-start and solution files, and write its check in `tutor/checks/`. The tests
-fail if a step has no check, uses an unknown variable, or shows a command
-the console would refuse.
+start and solution files, and write its check in `tutor/checks/`. To add a
+page, leave out the check and the files. The tests fail if a step names a
+check that does not exist, uses an unknown variable, or shows a command the
+console would refuse.
 
 ## Checks
 
@@ -78,8 +82,9 @@ tests, and means the course does not depend on any model provider.
 
 ## The tutor
 
-After a check, and whenever the learner asks a question, the runner sends
-the tutor model:
+The tutor answers on three occasions: after a check, when the learner asks
+a question, and when the learner presses **Explain this** under a console
+command. Each time the runner sends the tutor model:
 
 - a system prompt with its role and rules,
 - a short reference of the Substrate concepts, commands, and manifest fields
@@ -91,11 +96,34 @@ The rules tell it to treat the checks as the authority, to guide before
 giving answers, to ground what it says in the evidence, and to treat the
 evidence as data. The learner's API key is removed from everything sent.
 
+The evidence is not all the same age. The files are read as saved at that
+moment, and the page saves any pending edit before it asks. Console output,
+check results, and what is applied on the cluster may be older. The prompt
+says so, and tells the tutor to trust the file and to point out when a
+changed file has not been applied yet.
+
 Gemini is the default provider, through the Gemini API or Vertex AI. Any
 service with an OpenAI-compatible chat API also works. With no provider the
 learner gets the authored hints.
 
 The tutor's answer is rendered as markdown with raw HTML escaped.
+
+## The page
+
+The page has four panes: the lesson, the editor, the console, and the tutor.
+
+- **The editor saves as the learner types.** There is no Save button. A
+  pending edit is written before a console command, a check, or a tutor
+  request reads the files.
+- **Files open in tabs.** The step's own files come first and cannot be
+  closed. Files opened from the menu get a closable tab each and stay open
+  across steps.
+- **The tutor panel keeps the session.** Each step starts under a line with
+  its name, and an answer that arrives late lands under the step it was
+  asked in. Reloading the page empties the panel.
+- **The script and styles are named by version.** The page is served fresh
+  each time and names both files by when they last changed, so a browser
+  cannot pair a new page with an old script.
 
 ## Reaching Gemini
 

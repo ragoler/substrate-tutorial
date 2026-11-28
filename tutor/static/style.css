@@ -92,6 +92,8 @@ code { font-family: var(--mono); font-size: 0.92em; }
 
 .check-area { border-top: 1px solid var(--line); padding: 10px 22px 12px; background: var(--paper); max-height: 46%; overflow-y: auto; }
 .check-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Back and Next stay together at the right, also when the row wraps. */
+.check-buttons .step-nav { margin-left: auto; padding-top: 0; gap: 8px; }
 .results { list-style: none; margin: 8px 0 0; padding: 0; }
 .results li { padding: 3px 0 3px 24px; position: relative; font-size: 14px; }
 .results li::before { position: absolute; left: 2px; font-weight: 700; }

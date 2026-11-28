@@ -67,7 +67,10 @@ The tutorial keeps its own kubeconfig. It never changes yours.
 When you press **Check my work**, plain code decides whether the step is
 done. The tutor then reads the check results, your files, your recent console
 commands, and the state of your cluster, and tells you what to look at next.
-You can also ask it questions.
+You can also ask it questions. Every command you run in the console ends
+with an **Explain this** link, which asks the tutor what the command and its
+output mean. The tutor panel keeps the whole session, so you can scroll back
+to earlier steps.
 
 The tutor is optional. Without a model you still get the checks and the
 hints the lesson authors wrote. **Settings** also lets you point the tutor at
@@ -83,6 +86,8 @@ it, and you choose one under **Settings** or in a `.env` file:
 
 - **Vertex AI, with your Google Cloud credentials.** No key to create. Sign
   in once with `gcloud auth application-default login` and name your project.
+  The access tokens this uses last an hour. The tutorial renews them for
+  you, also the one your agent uses on the cluster.
 - **A Gemini API key** from
   [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 
@@ -131,7 +136,8 @@ v1.0.1, on a local kind cluster and on a GKE cluster that the tutorial
 created. Gemini was reached through Vertex AI, for both the tutor and the
 agent.
 
-Not verified yet: the Gemini API key path with a real key.
+Not verified yet: the Gemini API key path with a real key, and a full run of
+the chapter on Linux. Every full run so far was on macOS.
 
 ## Working on the tutorial
 
@@ -148,7 +154,7 @@ TUTORIAL_URL="<the link start.sh printed>" .venv/bin/python tests/e2e/walk.py
 ```
 
 [docs/design.md](docs/design.md) explains how the pieces fit, the lesson
-format, and how to add a step.
+format, and how to add a step or a page.
 
 ## License
 

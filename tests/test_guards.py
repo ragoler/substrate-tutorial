@@ -193,3 +193,86 @@ def test_a_setup_run_stops_at_the_first_failure_and_always_finishes():
     assert events[-1] == {"type": "done", "ok": False, "failed": "times out"}
     events = asyncio.run(scenario([Step("exits 3", argv=["sh", "-c", "exit 3"])]))
     assert events[-1]["ok"] is False and os.path.basename("x") == "x"
+
+
+def _fake_gcloud_and_kubectl(monkeypatch, volumes, disks):
+    """Stands in for kubectl and gcloud. disks maps a disk name to its users; deleting removes the entry."""
+    import json
+    from tutor.setup import gke
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        done = lambda code=0, out="", err="": subprocess.CompletedProcess(argv, code, out, err)
+        if argv[:3] == ["kubectl", "config", "view"]:
+            return done(out="gke_my-project-123_us-west1-c_my-cluster")
+        if argv[:3] == ["kubectl", "get", "persistentvolumes"]:
+            return done(out=json.dumps({"items": volumes}))
+        name = argv[4]
+        if argv[:4] == ["gcloud", "compute", "disks", "describe"]:
+            if name not in disks:
+                return done(1, err=f"The resource '{name}' was not found")
+            return done(out=json.dumps({"users": disks[name]} if disks[name] else {}))
+        if argv[:4] == ["gcloud", "compute", "disks", "delete"]:
+            del disks[name]
+            return done()
+        raise AssertionError(f"unexpected command {argv}")
+
+    monkeypatch.setattr(gke.subprocess, "run", run)
+    return calls
+
+
+def _volume(handle, driver="pd.csi.storage.gke.io"):
+    return {"spec": {"csi": {"driver": driver, "volumeHandle": handle}}}
+
+
+def test_gke_teardown_deletes_the_disks_the_cluster_leaves_behind(monkeypatch):
+    from tutor.setup import gke
+
+    volumes = [
+        _volume("projects/my-project-123/zones/us-west1-c/disks/pvc-postgres"),
+        _volume("projects/my-project-123/zones/us-west1-c/disks/pvc-in-use"),
+        _volume("projects/my-project-123/zones/us-west1-c/disks/pvc-gone"),
+        _volume("projects/another-project/zones/us-west1-c/disks/pvc-foreign"),
+        _volume("some-share", driver="filestore.csi.storage.gke.io"),
+    ]
+    disks = {"pvc-postgres": [], "pvc-in-use": ["instances/vm-1"], "pvc-unrelated": []}
+    calls = _fake_gcloud_and_kubectl(monkeypatch, volumes, disks)
+
+    assert "Noted 3 disk(s)" in gke._record_disks("my-project-123", "my-cluster")
+    report = gke._delete_disks("my-project-123")
+
+    assert "pvc-postgres: deleted" in report and "pvc-gone: already deleted" in report
+    assert "pvc-in-use: attached to a machine, left alone" in report
+    # Only the cluster's own unattached disk is deleted, in its zone and project.
+    assert disks == {"pvc-in-use": ["instances/vm-1"], "pvc-unrelated": []}
+    deletes = [argv for argv in calls if argv[3] == "delete"]
+    assert deletes == [["gcloud", "compute", "disks", "delete", "pvc-postgres", "--zone", "us-west1-c", "--project", "my-project-123", "--quiet"]]
+    assert not gke._disks_file().exists()
+
+
+def test_gke_teardown_ignores_a_kubeconfig_for_another_cluster(monkeypatch):
+    from tutor.setup import gke
+
+    disks = {"pvc-postgres": []}
+    _fake_gcloud_and_kubectl(monkeypatch, [_volume("projects/my-project-123/zones/us-west1-c/disks/pvc-postgres")], disks)
+
+    assert "no disks were noted" in gke._record_disks("my-project-123", "a-different-cluster")
+    assert gke._delete_disks("my-project-123") == "No disks to delete."
+    assert disks == {"pvc-postgres": []}
+
+
+def test_gke_teardown_remembers_disks_it_could_not_delete(monkeypatch):
+    from tutor.setup import gke
+
+    handle = "projects/my-project-123/zones/us-west1-c/disks/pvc-postgres"
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    gke._disks_file().write_text(f'["{handle}"]')
+    monkeypatch.setattr(gke.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "permission denied"))
+
+    with pytest.raises(SetupError, match="pvc-postgres: could not be read"):
+        gke._delete_disks("my-project-123")
+    assert handle in gke._disks_file().read_text()
+    titles = [step.title for step in gke.teardown_steps("my-project-123", "us-west1-c", "my-cluster")]
+    assert titles.index("Note the disks behind the cluster's volumes") < titles.index("Delete the cluster, its buckets, and the image repository") < titles.index("Delete the disks the cluster left behind")

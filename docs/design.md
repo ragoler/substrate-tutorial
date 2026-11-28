@@ -199,6 +199,12 @@ reopened page picks it up. A GKE setup records what it is about to create
 before it creates anything, so a setup that stops partway can still be
 deleted from the page.
 
+Deleting a GKE cluster does not delete the disks its volumes created, and
+Substrate's Postgres has a 500 GB one. A GKE teardown therefore asks the
+cluster for its volumes' disks before it deletes the cluster, keeps the list
+in `.tutorial/gke-disks.json`, and deletes those disks afterwards. It skips
+a disk that is attached to a machine.
+
 - **kind** clones the pinned Substrate release, runs its
   `hack/create-kind-cluster.sh`, and runs `ate-setup deploy ate-system` with
   the release's published images, so nothing is built.

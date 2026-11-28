@@ -24,6 +24,7 @@ Substrate's own `ate-setup deploy ate-system`.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -205,11 +206,104 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
     ]
 
 
+_DISK_HANDLE = re.compile(r"^projects/([^/]+)/(zones|regions)/([^/]+)/disks/([^/]+)$")
+
+
+def _disks_file():
+    """Disks to delete after the cluster is gone. A file, so a teardown that is run again still knows them."""
+    return config.STATE_DIR / "gke-disks.json"
+
+
+def _recorded_disks() -> list[str]:
+    try:
+        disks = json.loads(_disks_file().read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+    return [d for d in disks if isinstance(d, str)] if isinstance(disks, list) else []
+
+
+def _record_disks(project: str, cluster: str) -> str:
+    """Notes the disks behind the cluster's volumes, while the cluster can still be asked.
+
+    Deleting a GKE cluster does not delete the disks its volumes created.
+    Substrate's Postgres has a 500 GB one, which would be billed until
+    someone found it.
+    """
+    try:
+        described = subprocess.run(
+            ["kubectl", "config", "view", "--minify", "-o", "jsonpath={.clusters[0].name}"],
+            capture_output=True, text=True, timeout=30, env=command_env(),
+        )
+        # Only ask the cluster that is about to be deleted. Its disks are the only ones to remove.
+        if described.returncode != 0 or not described.stdout.strip().endswith(f"_{cluster}"):
+            return "The tutorial's kubeconfig does not point at this cluster, so no disks were noted."
+        result = subprocess.run(
+            ["kubectl", "get", "persistentvolumes", "-o", "json", "--request-timeout=30s"],
+            capture_output=True, text=True, timeout=60, env=command_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return f"Could not ask the cluster for its volumes ({err}). No disks were noted."
+    if result.returncode != 0:
+        return "The cluster did not answer, so no disks were noted:\n" + (result.stderr or result.stdout).strip()[-400:]
+    found = []
+    for volume in json.loads(result.stdout).get("items", []):
+        csi = (volume.get("spec") or {}).get("csi") or {}
+        handle = csi.get("volumeHandle", "")
+        match = _DISK_HANDLE.match(handle)
+        if csi.get("driver") == "pd.csi.storage.gke.io" and match and match.group(1) == project:
+            found.append(handle)
+    disks = sorted(set(_recorded_disks()) | set(found))
+    if disks:
+        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        _disks_file().write_text(json.dumps(disks, indent=2) + "\n")
+    return f"Noted {len(found)} disk(s) to delete once the cluster is gone." if found else "The cluster's volumes use no disks."
+
+
+def _delete_disks(project: str) -> str:
+    """Deletes the disks noted by _record_disks. A disk that is in use again is left alone."""
+    lines, kept = [], []
+    for handle in _recorded_disks():
+        match = _DISK_HANDLE.match(handle)
+        if not match or match.group(1) != project:
+            continue
+        scope, place, name = match.group(2), match.group(3), match.group(4)
+        where = ["--zone" if scope == "zones" else "--region", place, "--project", project]
+        described = subprocess.run(
+            ["gcloud", "compute", "disks", "describe", name, *where, "--format=json(users)"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if described.returncode != 0:
+            if "was not found" in described.stderr:
+                lines.append(f"{name}: already deleted")
+            else:
+                kept.append(handle)
+                lines.append(f"{name}: could not be read:\n{described.stderr.strip()[-300:]}")
+            continue
+        if (json.loads(described.stdout or "{}") or {}).get("users"):
+            lines.append(f"{name}: attached to a machine, left alone")
+            continue
+        deleted = subprocess.run(
+            ["gcloud", "compute", "disks", "delete", name, *where, "--quiet"],
+            capture_output=True, text=True, timeout=600,
+        )
+        if deleted.returncode != 0:
+            kept.append(handle)
+            lines.append(f"{name}: could not be deleted:\n{deleted.stderr.strip()[-300:]}")
+        else:
+            lines.append(f"{name}: deleted")
+    if kept:
+        _disks_file().write_text(json.dumps(kept, indent=2) + "\n")
+        raise SetupError("\n".join(lines) + "\nDelete the remaining disks in the Google Cloud console, or try again.")
+    _disks_file().unlink(missing_ok=True)
+    return "\n".join(lines) or "No disks to delete."
+
+
 def teardown_steps(project: str, location: str, cluster: str) -> list[Step]:
     """Deletes what steps() created for one cluster, and keeps what a project's clusters share."""
     project, location, cluster = validate(project, location, cluster)
     return [
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
+        Step("Note the disks behind the cluster's volumes", action=lambda: _record_disks(project, cluster)),
         Step(
             "Delete the cluster, its buckets, and the image repository",
             [
@@ -220,6 +314,7 @@ def teardown_steps(project: str, location: str, cluster: str) -> list[Step]:
             ],
             env=scrubbed({"NO_DEV_ENV": "1"}),
         ),
+        Step("Delete the disks the cluster left behind", action=lambda: _delete_disks(project)),
     ]
 
 

@@ -122,9 +122,10 @@ git ignores `workspace/`, `.tutorial/`, and `.env`.
 
 Open the cluster menu at the top of the page and choose **Delete this
 cluster**. For a local cluster that removes the kind cluster and its
-registry. For a GKE cluster it deletes the cluster, its storage buckets, and
-the image repository. It keeps the service accounts and dashboards that
-other Substrate clusters in the same project share.
+registry. For a GKE cluster it deletes the cluster, its storage buckets, the
+image repository, and the disks the cluster's volumes used. It keeps the
+service accounts and dashboards that other Substrate clusters in the same
+project share.
 
 To start the course over on the same cluster, delete `workspace/` and
 `.tutorial/progress.json`.

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import secrets
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -127,6 +128,26 @@ def local_agent_port(settings: Settings | None = None) -> int:
     """The port the learner's agent listens on when it runs on their own machine."""
     settings = settings or Settings.load()
     return settings.agent_port or DEFAULT_LOCAL_AGENT_PORT
+
+
+def launch_keys() -> dict[str, str]:
+    """The keys to this copy of the tutorial, made once and kept in the state directory.
+
+    token is the key in the link start.sh prints, session is what the page
+    sends with every call, and instance names this copy to the page. Keeping
+    them lets a page that is already open go on working after a restart.
+    Deleting the file makes the next start hand out new ones.
+    """
+    path = STATE_DIR / "session.json"
+    try:
+        saved = json.loads(path.read_text())
+        if all(isinstance(saved.get(name), str) and len(saved[name]) >= 16 for name in ("token", "session", "instance")):
+            return {name: saved[name] for name in ("token", "session", "instance")}
+    except (FileNotFoundError, json.JSONDecodeError, AttributeError):
+        pass
+    keys = {"token": secrets.token_urlsafe(24), "session": secrets.token_urlsafe(32), "instance": secrets.token_hex(8)}
+    _write_private(path, json.dumps(keys) + "\n")
+    return keys
 
 
 def host_platform() -> str:

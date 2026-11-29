@@ -75,7 +75,7 @@ async function api(path, options = {}) {
   }
   const response = await fetch(path, init);
   if (response.status === 401) {
-    showSignedOut("This page is from an earlier run of the tutorial.");
+    showSignedOut("This page no longer has the key to the tutorial.");
     throw new Error("not signed in");
   }
   if (!response.ok) {
@@ -425,13 +425,12 @@ function setRunning(job) {
 
 // Ends a command's output with a link that asks the tutor about that command.
 // `about` names it for the server: { command, job } or, for a refused command, { command, message }.
-function offerExplanation(about) {
-  const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-  if (!consoleAtLineStart) output.append("\n");
-  consoleAtLineStart = true;
+function explainLink(about) {
   const link = element("button", "explain", "Explain this");
   link.type = "button";
   link.title = "Ask the tutor what this command and its output mean";
+  // Kept on the link, so the link can be made again after the page is reloaded.
+  link.dataset.about = JSON.stringify(about);
   link.addEventListener("click", () => {
     const mine = element("div", "message user", "Explain: ");
     mine.append(element("code", "", about.command));
@@ -442,7 +441,14 @@ function offerExplanation(about) {
     }
     tutorRequest("/api/tutor/explain", { step: state.step.id, ...about });
   });
-  output.append(link, "\n");
+  return link;
+}
+
+function offerExplanation(about) {
+  const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+  if (!consoleAtLineStart) output.append("\n");
+  consoleAtLineStart = true;
+  output.append(explainLink(about), "\n");
   if (atBottom) output.scrollTop = output.scrollHeight;
 }
 
@@ -640,7 +646,10 @@ function markStepInTutor(step) {
   const messages = $("tutor-messages");
   // A step the learner left without any exchange leaves no empty section behind.
   while (messages.lastChild && messages.lastChild.matches(".step-mark, .intro")) messages.lastChild.remove();
-  messages.append(element("div", "step-mark", step.page ? step.title : `Step ${step.number} · ${step.title}`));
+  const title = step.page ? step.title : `Step ${step.number} · ${step.title}`;
+  const marks = messages.querySelectorAll(".step-mark");
+  // After a reload the restored panel may already end in this step's section.
+  if (!marks.length || marks[marks.length - 1].textContent !== title) messages.append(element("div", "step-mark", title));
   if (!messages.querySelector(".intro")) {
     tutorNotice(!state.tutor.available ? state.tutor.reason : step.page
       ? "Ask me anything about what you built."
@@ -650,7 +659,7 @@ function markStepInTutor(step) {
 }
 
 async function tutorRequest(path, body) {
-  const waiting = tutorNotice("The tutor is looking at your work...");
+  const waiting = tutorNotice("The tutor is looking at your work...", "notice waiting");
   // The tutor reads the files from disk: write the latest edit first.
   await flushSave();
   // The answer takes the place of the waiting note, so it stays under the step
@@ -866,6 +875,85 @@ async function saveSettings() {
   }
 }
 
+// Keeping the panels across a reload ----------------------------------------------
+
+// The console, the tutor panel, and the command history are saved in this
+// browser as they change, and put back when the page is loaded again. They
+// hold what was already on the page: the server removes credentials from
+// console output and tutor answers before the page sees them.
+const TRANSCRIPT_KEY = "tutor-transcript";
+const KEEP = { console: 4000, tutor: 300, history: 200 };
+let transcriptTimer = null;
+
+function saveTranscript() {
+  clearTimeout(transcriptTimer);
+  transcriptTimer = null;
+  if (!state.instance) return;
+  const lines = [];
+  for (const node of output.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) lines.push({ t: node.textContent });
+    else if (node.dataset.about) lines.push({ about: node.dataset.about });
+    else lines.push({ c: node.className, t: node.textContent });
+  }
+  const messages = [];
+  for (const node of $("tutor-messages").children) {
+    // An answer that is still on its way is not kept: nothing would ever replace the note.
+    if (!node.classList.contains("waiting")) messages.push({ c: node.className, h: node.innerHTML });
+  }
+  let keep = { ...KEEP };
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      localStorage.setItem(TRANSCRIPT_KEY, JSON.stringify({
+        instance: state.instance,
+        console: lines.slice(-keep.console),
+        tutor: messages.slice(-keep.tutor),
+        history: state.history.slice(-keep.history),
+      }));
+      return;
+    } catch (_) {
+      // The browser's storage is full: keep less.
+      keep = { console: keep.console >> 1, tutor: keep.tutor >> 1, history: keep.history };
+    }
+  }
+}
+
+function restoreTranscript() {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(TRANSCRIPT_KEY) || "null");
+  } catch (_) {
+    saved = null;
+  }
+  // Another copy of the tutorial on the same port has its own console and tutor.
+  if (!saved || saved.instance !== state.instance) return;
+  for (const line of saved.console || []) {
+    if (line.about) output.append(explainLink(JSON.parse(line.about)));
+    else if (line.c === undefined) output.append(line.t);
+    else output.append(element("span", line.c, line.t));
+  }
+  consoleAtLineStart = !output.textContent || output.textContent.endsWith("\n");
+  output.scrollTop = output.scrollHeight;
+  const messages = $("tutor-messages");
+  for (const message of saved.tutor || []) {
+    const node = element("div", message.c);
+    node.innerHTML = message.h; // what this page showed before; the server escaped raw HTML when it rendered it
+    messages.append(node);
+  }
+  messages.scrollTop = messages.scrollHeight;
+  state.history = saved.history || [];
+  state.historyIndex = state.history.length;
+}
+
+function keepTranscript() {
+  const changed = () => {
+    if (!transcriptTimer) transcriptTimer = setTimeout(saveTranscript, 400);
+  };
+  const observer = new MutationObserver(changed);
+  observer.observe(output, { childList: true });
+  observer.observe($("tutor-messages"), { childList: true, subtree: true });
+  window.addEventListener("pagehide", saveTranscript);
+}
+
 // Startup ---------------------------------------------------------------------
 
 function applyState(data) {
@@ -876,6 +964,7 @@ function applyState(data) {
   state.setup = data.setup;
   state.defaults = data.defaults;
   state.cluster = data.cluster;
+  state.instance = data.instance;
   $("substrate-version").textContent = data.substrate_version;
   const badge = $("cluster-badge");
   badge.textContent = state.cluster.mode ? `Cluster: ${describeCluster()}` : "No cluster yet";
@@ -920,6 +1009,8 @@ for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio
       return;
     }
     const data = await refreshState();
+    restoreTranscript();
+    keepTranscript();
     await loadStep(data.current);
     if (data.setup.running) openSetup();
     refreshJobs();

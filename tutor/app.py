@@ -108,7 +108,21 @@ def _ndjson(events: AsyncIterator[dict]) -> StreamingResponse:
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 
-def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None = None) -> FastAPI:
+def _load_memory() -> dict:
+    """What the tutor is told about earlier in the course, kept across restarts."""
+    try:
+        saved = json.loads((config.STATE_DIR / "tutor-memory.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def create_app(
+    launch_token: str | None = None,
+    allowed_hosts: set[str] | None = None,
+    session: str | None = None,
+    instance: str | None = None,
+) -> FastAPI:
     """Builds the application.
 
     launch_token is the secret in the link the runner prints. The page trades
@@ -118,12 +132,27 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     Host header values to accept.
     """
     launch_token = launch_token or secrets.token_urlsafe(24)
-    session = secrets.token_urlsafe(32)
+    session = session or secrets.token_urlsafe(32)
+    instance = instance or secrets.token_hex(8)
     chapter = lessons.load_chapter()
     jobs = JobManager()
     check_lock = asyncio.Lock()
-    last_results: dict[str, list[dict]] = {}
-    conversations: dict[str, list[Message]] = {}
+    memory = _load_memory()
+    last_results: dict[str, list[dict]] = {
+        step: results for step, results in (memory.get("results") or {}).items() if isinstance(results, list)
+    }
+    conversations: dict[str, list[Message]] = {
+        step: [Message(turn["role"], turn["text"]) for turn in turns]
+        for step, turns in (memory.get("conversations") or {}).items()
+    }
+
+    def remember() -> None:
+        """Saves the check results and the tutor's exchanges, so a restart does not make the tutor forget."""
+        saved = {
+            "results": last_results,
+            "conversations": {step: [{"role": m.role, "text": m.text} for m in turns[-8:]] for step, turns in conversations.items()},
+        }
+        config._write_private(config.STATE_DIR / "tutor-memory.json", json.dumps(saved))
     setup: dict[str, SetupRun | None] = {"run": None}
 
     async def keep_secret_fresh() -> None:
@@ -147,6 +176,8 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     app = FastAPI(title="Agent Substrate Tutorial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.launch_token = launch_token
     app.state.session = session
+    # Set once a page that holds the session has called, so a restart need not open a second tab.
+    app.state.page_seen = False
     app.state.jobs = jobs
 
     @app.middleware("http")
@@ -162,6 +193,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         if path.startswith("/api/") and path != "/api/session":
             if not _same(request.headers.get(SESSION_HEADER, ""), session):
                 return JSONResponse({"detail": "not signed in"}, status_code=401)
+            app.state.page_seen = True
         response = await call_next(request)
         # The page loads nothing from other sites and runs no inline script.
         response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
@@ -181,7 +213,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
     @app.post("/api/session")
     async def open_session(body: SessionRequest):
         if not _same(body.token, launch_token):
-            raise HTTPException(401, "That link is not valid for this run of the tutorial.")
+            raise HTTPException(401, "That link is not valid for this copy of the tutorial.")
         return {"session": session}
 
     app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
@@ -226,6 +258,8 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
                 "kind": setup["run"].kind if setup["run"] else "",
             },
             "substrate_version": config.SUBSTRATE_VERSION,
+            # Names this copy of the tutorial, so the page restores only its own console and tutor panel.
+            "instance": instance,
             "chapter": {
                 "id": chapter.id,
                 "title": chapter.title,
@@ -455,6 +489,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
             results = await asyncio.to_thread(checks.run, step.check, settings)
         entry = progress.record_check(step.id, results.passed)
         last_results[step.id] = results.as_dicts()
+        remember()
         return {"passed": results.passed, "results": results.as_dicts(), "attempts": entry["attempts"]}
 
     async def tutor_context(step: lessons.Step, settings: Settings) -> str:
@@ -488,6 +523,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
             raise HTTPException(502, str(err)) from None
         history.append(Message("user", remember_as))
         history.append(Message("tutor", text))
+        remember()
         return {"html": lessons.render_markdown(text)}
 
     def check_summary(step: lessons.Step) -> str:

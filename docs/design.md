@@ -120,7 +120,14 @@ The page has four panes: the lesson, the editor, the console, and the tutor.
   across steps.
 - **The tutor panel keeps the session.** Each step starts under a line with
   its name, and an answer that arrives late lands under the step it was
-  asked in. Reloading the page empties the panel.
+  asked in.
+- **A reload loses nothing.** The page saves the console, the tutor panel,
+  and the command history in the browser as they change, and restores them
+  when it loads. The runner keeps the link's key and the session secret in
+  `.tutorial/session.json`, and the tutor's memory of each step in
+  `.tutorial/tutor-memory.json`, so an open page and the tutor both carry on
+  after `./start.sh` is run again. Then `start.sh` waits a few seconds for an
+  open page to call before it opens a new one.
 - **The script and styles are named by version.** The page is served fresh
   each time and names both files by when they last changed, so a browser
   cannot pair a new page with an old script.

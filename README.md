@@ -51,7 +51,11 @@ cd substrate-tutorial
 
 `start.sh` creates a Python virtual environment in `.venv`, installs the
 runner's packages into it, and opens the page. The link it prints carries a
-key for that run, so keep it to yourself. The first thing the page does is
+key to your copy of the tutorial, so keep it to yourself. The key stays the
+same from one run to the next: after you stop and start the tutorial, the
+page you have open works again as it is, and a reload brings back the
+console and the tutor panel. To get a new key, delete
+`.tutorial/session.json`. The first thing the page does is
 help you get a cluster:
 
 | Choice | What happens | Cost |

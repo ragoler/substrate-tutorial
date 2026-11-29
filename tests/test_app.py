@@ -505,3 +505,30 @@ def test_a_taken_agent_port_is_refused_with_a_way_out(client):
     assert refused.status_code == 400
     assert f"Port {config.DEFAULT_LOCAL_AGENT_PORT} is in use" in refused.json()["detail"] and "Settings" in refused.json()["detail"]
     assert client.get("/api/jobs").json()["jobs"] == []
+
+
+def test_the_keys_and_the_tutors_memory_outlive_a_restart(monkeypatch):
+    keys = config.launch_keys()
+    assert config.launch_keys() == keys and len({keys["token"], keys["session"], keys["instance"]}) == 3
+    assert stat.S_IMODE((config.STATE_DIR / "session.json").stat().st_mode) == 0o600
+    provider = _FakeProvider()
+    monkeypatch.setattr(ai, "provider_for", lambda settings: provider)
+
+    def run(question):
+        app = create_app(keys["token"], {HOST}, session=keys["session"], instance=keys["instance"])
+        with TestClient(app, base_url=f"http://{HOST}") as page:
+            # The page kept its session from before the restart: no link needed.
+            page.headers[SESSION_HEADER] = keys["session"]
+            assert app.state.page_seen is False
+            assert page.get("/api/state").json()["instance"] == keys["instance"]
+            assert app.state.page_seen is True
+            assert page.post("/api/tutor/ask", json={"step": "02-write-the-agent", "question": question}).status_code == 200
+
+    run("what is an actor?")
+    run("and a worker?")
+    # The second run of the tutorial still shows the tutor the first run's exchange.
+    assert any("what is an actor?" in message.text for message in provider.calls[-1][1])
+    assert stat.S_IMODE((config.STATE_DIR / "tutor-memory.json").stat().st_mode) == 0o600
+    # A damaged key file is replaced, not trusted.
+    (config.STATE_DIR / "session.json").write_text("{}")
+    assert config.launch_keys()["token"] != keys["token"]

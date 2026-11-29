@@ -10,7 +10,8 @@ Progress:
 - Phase 2 is done: the course file, per-chapter progress and checks, the
   split into "Your first actor" and "A real model", the course map, and the
   chapter fields with a tutor reference per chapter.
-- Phase 1 is open. See [section 7](#7-phases).
+- Phase 1 is half done. The repository is public. The proposal issue in
+  the Substrate repository is not opened yet. See [section 7](#7-phases).
 - Phases 3 to 6 have not started.
 
 ## 1. Where we started

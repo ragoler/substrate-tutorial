@@ -1,0 +1,140 @@
+# AGENTS.md
+
+Instructions for coding agents that work in this repository. What the person
+you work for asks in the conversation overrides anything here.
+
+## Project overview
+
+This is an interactive tutorial for
+[Agent Substrate](https://github.com/agent-substrate/substrate). A learner
+who knows Python runs it on their own machine, in a browser, against a real
+cluster.
+
+- `tutor/` is the runner: a local FastAPI server and the one page it serves.
+  The page is plain HTML, CSS, and JavaScript with no build step.
+- `lessons/` is the course. `lessons/course.yaml` lists the chapters. Each
+  chapter is a directory of markdown steps, starter and solution files, and
+  a `reference.md` for the AI tutor.
+- `tutor/checks/` holds one function per step that decides whether the step
+  is done, in one module per chapter.
+- `tests/` holds the unit tests and `tests/e2e/walk.py`, which does every
+  chapter the way a learner would.
+
+Read these before a change that goes beyond a small fix:
+
+- [README.md](README.md): what the learner is told.
+- [docs/design.md](docs/design.md): how the pieces fit, the lesson format,
+  and how to add a step, a page, or a chapter.
+- [plan.md](plan.md): the plan for more chapters and for following Substrate
+  releases. It is locked. Do not start one of its phases, and do not change
+  one of its decisions, unless you are asked to.
+
+## Build and test commands
+
+```sh
+./start.sh                                  # creates .venv, installs packages, opens the page
+.venv/bin/python -m pip install -r requirements-dev.txt   # once, for the tests
+.venv/bin/python -m pytest -q               # the unit tests; they need no cluster
+node --check tutor/static/app.js            # the page's script has no other check
+```
+
+CI runs the unit tests on Python 3.11 and 3.13, and `shellcheck start.sh`.
+Write Python that 3.11 accepts.
+
+## After every change
+
+Do these before you say the work is done:
+
+1. Run the unit tests, and `node --check` if you changed the page's script.
+2. **Check that [README.md](README.md) is still true, and update it in the
+   same change if it is not.** The README states, among other things:
+   - the chapters that exist, with their step counts and lengths,
+   - what the learner needs installed, and how to start,
+   - the three ways to get a cluster, and what each creates,
+   - what the tutor does, and what Settings offers,
+   - where files live, and what cleaning up deletes,
+   - what has been verified and what has not, under "Status",
+   - the commands under "Working on the tutorial".
+3. Retake `docs/images/page.png` or `docs/images/map.png` if the page no
+   longer looks like them.
+4. Update [docs/design.md](docs/design.md) if you changed how a piece works,
+   and the progress list at the top of [plan.md](plan.md) if you finished
+   something the plan names.
+5. Update this file if a command or a rule in it changed.
+
+## Code guidelines
+
+- Keep the framework small. Prefer a convention to a new feature, and plain
+  code to a new dependency. The page uses no framework.
+- Checks are plain code. They never call a model, and the tutor never
+  decides whether a step is done.
+- The page's content security policy allows no inline script. Do not use
+  the browser's own `alert`, `confirm`, or `prompt`. The page has `ask()` for
+  confirmations.
+- The console the learner types into is an allowlist, not a shell. A lesson
+  may only show commands it accepts. The tests check this.
+- Every source file starts with the license header in `boilerplate/`. That
+  includes the starter and solution files under `lessons/`. Lesson markdown,
+  `course.yaml`, and `chapter.yaml` do not carry one.
+- A step is named by its key, `<chapter>/<step>`, in the API, the page, and
+  the progress file.
+
+## Lessons
+
+- The learner knows Python. Do not assume they know Kubernetes, containers,
+  or Go. Use plain words and short sentences.
+- Every lesson is written for the Substrate release pinned in
+  `tutor/config.py` (`SUBSTRATE_VERSION`), as if no other release existed.
+- Before a lesson teaches a behaviour, confirm it on a cluster. Substrate's
+  documents are sometimes wrong.
+- A step needs its markdown, its start and solution files, a check, and a
+  method in `tests/e2e/walk.py`. A chapter also needs a closing page and a
+  `reference.md`.
+- When you change what a step teaches, change its hints, its check, and the
+  chapter's `reference.md` with it.
+
+## Testing instructions
+
+- Add or update a test with every change in behaviour.
+- For a change to the page, look at it in a real browser. Unit tests do not
+  run the page's script.
+- To run a second copy of the tutorial without touching the learner's state,
+  give it its own state, workspace, and port:
+
+  ```sh
+  TUTORIAL_STATE_DIR=/tmp/t TUTORIAL_WORKSPACE_DIR=/tmp/t/ws \
+    .venv/bin/python -m tutor --port 8766 --no-browser
+  ```
+
+- The tutorial that the person has running serves the page's files from this
+  directory. A change to them reaches their open page at once.
+- `tests/e2e/walk.py` needs a real cluster. With `--reset` it deletes the
+  chapter's actors, templates, namespaces, the files in `workspace/`, and
+  the progress file. Run it only when you are asked to.
+
+## Security considerations
+
+- Never commit `.env`, `.tutorial/`, or `workspace/`. git ignores them.
+- Never put a Google Cloud project ID, an API key, a token, or a personal
+  path into a file, a test, a commit message, or a CI setting file. Use a
+  made-up value such as `my-project-123`.
+- Do not delete or change the learner's cluster, their `.tutorial/` state,
+  or their `workspace/` files unless you are asked to. Deleting a cluster,
+  and creating one on GKE, which costs money, always need a clear request.
+- The runner listens on this machine only, checks the `Host` and `Origin` of
+  every request, and requires a session header. Keep all three when you add
+  a route.
+- Remove credentials from anything sent to the tutor model or shown in the
+  console, as `tutor/environment.py` does.
+
+## Commits and pull requests
+
+- Commit and push only when you are asked to.
+- Never add a `Signed-off-by` line. Only a person can certify the Developer
+  Certificate of Origin that [CONTRIBUTING.md](CONTRIBUTING.md) describes.
+- Do not add an AI co-author or "assisted-by" trailer.
+- Keep a commit message short and plain: what changed, and why when the
+  change does not make it obvious.
+- Someone else, or another agent, may be working in this checkout. For a
+  large change, work on a branch in a separate checkout, and rebase before
+  you merge.

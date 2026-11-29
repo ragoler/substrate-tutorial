@@ -172,7 +172,8 @@ TUTORIAL_URL="<the link start.sh printed>" .venv/bin/python tests/e2e/walk.py
 ```
 
 [docs/design.md](docs/design.md) explains how the pieces fit, the lesson
-format, and how to add a step, a page, or a chapter.
+format, and how to add a step, a page, or a chapter. [AGENTS.md](AGENTS.md)
+holds the instructions for coding agents that work in this repository.
 
 ## License
 

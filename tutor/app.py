@@ -37,6 +37,10 @@ from .setup import SetupRun, gke, kind
 from .setup import Step as SetupStep
 
 SESSION_HEADER = "X-Tutor-Session"
+# The page says which version of itself it is, so a page that was left open
+# across an update of the tutorial is told to reload.
+PAGE_HEADER = "X-Tutor-Page"
+OUTDATED_PAGE = "This page is from an older version of the tutorial. Reload it to continue."
 _CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -134,16 +138,39 @@ def create_app(
     launch_token = launch_token or secrets.token_urlsafe(24)
     session = session or secrets.token_urlsafe(32)
     instance = instance or secrets.token_hex(8)
-    chapter = lessons.load_chapter()
+    course = lessons.load_course()
+    # A progress file from before chapters existed is converted once.
+    progress.migrate(course.key_of_old_id)
+
+    def note_finished(chapter: lessons.Chapter, saved: dict) -> None:
+        """Records the revision of a chapter the first time all its steps are passed."""
+        done = all(progress.entry(saved, s.key).get("passed") for s in chapter.exercises)
+        if done and "finished_revision" not in progress.chapter(saved, chapter.id):
+            progress.mark_finished(chapter.id, chapter.revision)
+
+    # Progress recorded before revisions were kept: a finished chapter was finished as it is now.
+    for _chapter in course.chapters:
+        note_finished(_chapter, progress.load())
     jobs = JobManager()
     check_lock = asyncio.Lock()
     memory = _load_memory()
+
+    def keyed(saved: object) -> dict:
+        """What was saved per step, under today's step keys. Steps that no longer exist are dropped."""
+        found = {}
+        for step, value in (saved if isinstance(saved, dict) else {}).items():
+            key = step if "/" in step else course.key_of_old_id(step)
+            if key:
+                found[key] = value
+        return found
+
+    # Both are kept per step, under the step's key.
     last_results: dict[str, list[dict]] = {
-        step: results for step, results in (memory.get("results") or {}).items() if isinstance(results, list)
+        step: results for step, results in keyed(memory.get("results")).items() if isinstance(results, list)
     }
     conversations: dict[str, list[Message]] = {
         step: [Message(turn["role"], turn["text"]) for turn in turns]
-        for step, turns in (memory.get("conversations") or {}).items()
+        for step, turns in keyed(memory.get("conversations")).items()
     }
 
     def remember() -> None:
@@ -193,7 +220,13 @@ def create_app(
         if path.startswith("/api/") and path != "/api/session":
             if not _same(request.headers.get(SESSION_HEADER, ""), session):
                 return JSONResponse({"detail": "not signed in"}, status_code=401)
-            app.state.page_seen = True
+            page = request.headers.get(PAGE_HEADER)
+            if page == page_version():
+                app.state.page_seen = True
+            elif page is not None or request.headers.get("sec-fetch-mode"):
+                # A browser page whose script does not match this server: it would call
+                # routes that changed. Other callers, such as the tests, send neither header.
+                return JSONResponse({"detail": OUTDATED_PAGE, "reload": True}, status_code=409)
         response = await call_next(request)
         # The page loads nothing from other sites and runs no inline script.
         response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
@@ -233,11 +266,68 @@ def create_app(
             return str(err)
         return ""
 
-    def step_or_404(step_id: str) -> lessons.Step:
+    def step_or_404(key: str) -> tuple[lessons.Chapter, lessons.Step]:
+        """Finds a step by its key, "chapter/step"."""
         try:
-            return chapter.step(step_id)
+            return course.step(key)
         except KeyError:
             raise HTTPException(404, "no such step") from None
+
+    def current_step(saved: dict) -> str:
+        """The key of the step the learner left. Empty when there is none, or when that step no longer exists."""
+        key = saved.get("current", "")
+        try:
+            course.step(key)
+        except KeyError:
+            return ""
+        return key
+
+    def chapter_card(chapter: lessons.Chapter, saved: dict, missing_model: str) -> dict:
+        """What the course map shows for one chapter."""
+        steps = [
+            {
+                "id": s.key,
+                "title": s.title,
+                "part": s.part,
+                "summary": s.summary,
+                "passed": progress.entry(saved, s.key).get("passed", False),
+                "page": s.is_page,
+            }
+            for s in chapter.steps
+        ]
+        exercises = [s for s in steps if not s["page"]]
+        passed = sum(1 for s in exercises if s["passed"])
+        attempted = any(progress.entry(saved, s.key).get("attempts") for s in chapter.steps)
+        done = passed == len(exercises)
+        # Where "Continue" goes: the step the learner left, or the first one still to pass.
+        current = current_step(saved)
+        resume = current if current.partition("/")[0] == chapter.id else next(
+            (s["id"] for s in exercises if not s["passed"]), steps[0]["id"]
+        )
+        before = chapter.before
+        finished = progress.chapter(saved, chapter.id).get("finished_revision")
+        return {
+            "id": chapter.id,
+            "title": chapter.title,
+            "summary": chapter.summary,
+            "level": chapter.level,
+            "minutes": chapter.minutes,
+            "steps": steps,
+            "total": len(exercises),
+            "passed": passed,
+            "started": attempted or current.partition("/")[0] == chapter.id,
+            "done": done,
+            "resume": resume,
+            "starts_from": {
+                "id": before.id,
+                "title": before.title,
+                "done": all(progress.entry(saved, s.key).get("passed") for s in before.exercises),
+            } if before else None,
+            # Why the chapter cannot be done right now, if it cannot.
+            "needs": missing_model if chapter.needs_model else "",
+            # The chapter changed after the learner finished it.
+            "updated": done and finished is not None and finished < chapter.revision,
+        }
 
     @app.get("/api/state")
     async def state():
@@ -260,22 +350,21 @@ def create_app(
             "substrate_version": config.SUBSTRATE_VERSION,
             # Names this copy of the tutorial, so the page restores only its own console and tutor panel.
             "instance": instance,
-            "chapter": {
-                "id": chapter.id,
-                "title": chapter.title,
-                "steps": [
+            "course": {
+                "title": course.title,
+                "tracks": [
                     {
-                        "id": s.id,
-                        "title": s.title,
-                        "part": s.part,
-                        "summary": s.summary,
-                        "passed": saved["steps"].get(s.id, {}).get("passed", False),
-                        "page": s.is_page,
+                        "id": track.id,
+                        "title": track.title,
+                        "summary": track.summary,
+                        "chapters": [chapter_card(c, saved, modelaccess.missing(access)) for c in track.chapters],
+                        "planned": [{"title": item.title, "summary": item.summary} for item in track.planned],
                     }
-                    for s in chapter.steps
+                    for track in course.tracks
                 ],
             },
-            "current": saved.get("current") or chapter.steps[0].id,
+            # The step the learner left, as "chapter/step". Empty before they open one.
+            "current": current_step(saved),
             "tutor": ai.status(settings),
             # How Gemini is reached, by the tutor and by the learner's agent.
             "model": {
@@ -333,21 +422,23 @@ def create_app(
 
     # Steps and files -----------------------------------------------------------
 
-    @app.get("/api/steps/{step_id}")
-    async def get_step(step_id: str):
-        step = step_or_404(step_id)
+    @app.get("/api/steps/{chapter_id}/{step_id}")
+    async def get_step(chapter_id: str, step_id: str):
+        chapter, step = step_or_404(f"{chapter_id}/{step_id}")
         settings = Settings.load()
         values = await asyncio.to_thread(variables, settings)
         for name in step.files:
             content = lessons.learner_file(chapter, step.index, name, "start", values)
             if content is not None:
                 workspace.ensure(name, content)
-        progress.set_current(step.id)
+        progress.set_current(step.key)
         if "CREDENTIAL_FILE" in lessons.variable_names(step.body):
             await refresh_credential_file(settings)
-        entry = progress.load()["steps"].get(step.id, {})
+        entry = progress.entry(progress.load(), step.key)
         return {
-            "id": step.id,
+            # The step's key, "chapter/step". The page uses it wherever it names a step.
+            "id": step.key,
+            "chapter": {"id": chapter.id, "title": chapter.title},
             # A page, such as the closing summary, has no number and is not counted.
             "number": None if step.is_page else chapter.exercises.index(step) + 1,
             "total": len(chapter.exercises),
@@ -360,23 +451,24 @@ def create_app(
             "needs_cluster": step.needs_cluster,
             "passed": entry.get("passed", False),
             "attempts": entry.get("attempts", 0),
-            "results": last_results.get(step.id),
-            "previous": chapter.steps[step.index - 1].id if step.index else None,
-            "next": chapter.steps[step.index + 1].id if step.index + 1 < len(chapter.steps) else None,
+            "results": last_results.get(step.key),
+            # Both stay inside the chapter. After the last step the learner goes back to the course map.
+            "previous": chapter.steps[step.index - 1].key if step.index else None,
+            "next": chapter.steps[step.index + 1].key if step.index + 1 < len(chapter.steps) else None,
         }
 
-    @app.get("/api/steps/{step_id}/hints/{number}")
-    async def get_hint(step_id: str, number: int):
-        step = step_or_404(step_id)
+    @app.get("/api/steps/{chapter_id}/{step_id}/hints/{number}")
+    async def get_hint(chapter_id: str, step_id: str, number: int):
+        _, step = step_or_404(f"{chapter_id}/{step_id}")
         if not 1 <= number <= len(step.hints):
             raise HTTPException(404, "no such hint")
         values = config.lesson_variables(Settings.load())
         return {"html": lessons.render_markdown(lessons.substitute(step.hints[number - 1], values))}
 
-    @app.post("/api/steps/{step_id}/reset")
-    async def reset_step(step_id: str):
+    @app.post("/api/steps/{chapter_id}/{step_id}/reset")
+    async def reset_step(chapter_id: str, step_id: str):
         """Puts the step's files back to how the step begins."""
-        step = step_or_404(step_id)
+        chapter, step = step_or_404(f"{chapter_id}/{step_id}")
         values = await asyncio.to_thread(variables, Settings.load())
         for name in step.files:
             content = lessons.learner_file(chapter, step.index, name, "start", values)
@@ -384,10 +476,10 @@ def create_app(
                 workspace.write(name, content)
         return {"files": step.files}
 
-    @app.get("/api/steps/{step_id}/solution")
-    async def get_solution(step_id: str):
-        step = step_or_404(step_id)
-        entry = progress.load()["steps"].get(step.id, {})
+    @app.get("/api/steps/{chapter_id}/{step_id}/solution")
+    async def get_solution(chapter_id: str, step_id: str):
+        chapter, step = step_or_404(f"{chapter_id}/{step_id}")
+        entry = progress.entry(progress.load(), step.key)
         if not entry.get("passed") and entry.get("attempts", 0) < 2:
             raise HTTPException(403, "Try the step and check your work twice before looking at a solution.")
         values = await asyncio.to_thread(variables, Settings.load())
@@ -479,7 +571,7 @@ def create_app(
 
     @app.post("/api/check")
     async def run_check(body: StepRequest):
-        step = step_or_404(body.step)
+        chapter, step = step_or_404(body.step)
         if step.is_page:
             raise HTTPException(400, "This page has nothing to check.")
         settings = Settings.load()
@@ -487,38 +579,45 @@ def create_app(
             raise HTTPException(409, "Set up a cluster first.")
         async with check_lock:
             results = await asyncio.to_thread(checks.run, step.check, settings)
-        entry = progress.record_check(step.id, results.passed)
-        last_results[step.id] = results.as_dicts()
+        entry = progress.record_check(step.key, results.passed)
+        saved = progress.load()
+        if results.passed:
+            note_finished(chapter, saved)
+        last_results[step.key] = results.as_dicts()
         remember()
         return {"passed": results.passed, "results": results.as_dicts(), "attempts": entry["attempts"]}
 
-    async def tutor_context(step: lessons.Step, settings: Settings) -> str:
-        values = await asyncio.to_thread(variables, settings)
+    async def tutor_context(chapter: lessons.Chapter, step: lessons.Step, values: dict[str, str], settings: Settings) -> str:
         views = await asyncio.to_thread(evidence.collect, step) if settings.cluster else {}
         return prompts.build_context(
+            chapter_title=chapter.title,
             step_number=step.index + 1,
             step_title=step.title,
             lesson_markdown=lessons.substitute(step.body, values),
-            check_results=last_results.get(step.id),
-            attempts=progress.load()["steps"].get(step.id, {}).get("attempts", 0),
+            check_results=last_results.get(step.key),
+            attempts=progress.entry(progress.load(), step.key).get("attempts", 0),
             files={name: workspace.read_or_empty(name) for name in step.files},
             console=jobs.recent(),
             cluster=views,
         )
 
-    async def ask_tutor(step: lessons.Step, request_text: str, remember_as: str) -> dict:
+    async def ask_tutor(key: str, request_text: str, remember_as: str) -> dict:
         """Asks the tutor model, and keeps a short record of the exchange for follow-up questions."""
+        chapter, step = step_or_404(key)
         settings = Settings.load()
         provider = ai.provider_for(settings)
         if not provider:
             raise HTTPException(409, ai.status(settings)["reason"])
-        context = await tutor_context(step, settings)
-        history = conversations.setdefault(step.id, [])
+        values = await asyncio.to_thread(variables, settings)
+        context = await tutor_context(chapter, step, values, settings)
+        # The tutor is told what this chapter teaches, and the chapters it builds on.
+        taught = [(c.title, lessons.substitute(c.reference, values)) for c in chapter.lineage if c.reference]
+        history = conversations.setdefault(step.key, [])
         # Earlier turns first, then the current state and the request together, so that an old
         # answer is never the last thing the model reads before it replies.
         messages = [*history[-8:], Message("user", f"{context}\n\n{request_text}")]
         try:
-            text = await provider.generate(prompts.SYSTEM + "\n" + prompts.reference(Settings.load()), _merge(messages))
+            text = await provider.generate(prompts.SYSTEM + "\n" + prompts.reference(taught, settings), _merge(messages))
         except TutorError as err:
             raise HTTPException(502, str(err)) from None
         history.append(Message("user", remember_as))
@@ -526,9 +625,9 @@ def create_app(
         remember()
         return {"html": lessons.render_markdown(text)}
 
-    def check_summary(step: lessons.Step) -> str:
+    def check_summary(key: str) -> str:
         """One line about the latest check, kept in the conversation in place of the full evidence."""
-        results = last_results.get(step.id) or []
+        results = last_results.get(key) or []
         failed = [r["label"] for r in results if not r["ok"]]
         if not results:
             return "I asked for feedback before running the checks."
@@ -538,20 +637,18 @@ def create_app(
 
     @app.post("/api/tutor/feedback")
     async def tutor_feedback(body: StepRequest):
-        step = step_or_404(body.step)
-        return await ask_tutor(step, prompts.FEEDBACK_TASK, check_summary(step))
+        return await ask_tutor(body.step, prompts.FEEDBACK_TASK, check_summary(body.step))
 
     @app.post("/api/tutor/ask")
     async def tutor_ask(body: AskRequest):
         question = body.question.strip()
         if not question:
             raise HTTPException(400, "Ask a question first.")
-        return await ask_tutor(step_or_404(body.step), f"The learner asks: {question[:4000]}", question[:4000])
+        return await ask_tutor(body.step, f"The learner asks: {question[:4000]}", question[:4000])
 
     @app.post("/api/tutor/explain")
     async def tutor_explain(body: ExplainRequest):
         """Asks the tutor about one console command and what the console showed for it."""
-        step = step_or_404(body.step)
         if body.job:
             job = jobs.get(body.job)
             if not job:
@@ -564,7 +661,7 @@ def create_app(
             task = prompts.explain_task(command, body.message[:2000], "the console refused to run it")
         else:
             raise HTTPException(400, "Run a command in the console first.")
-        return await ask_tutor(step, task, f"I asked you to explain this console command: {command}")
+        return await ask_tutor(body.step, task, f"I asked you to explain this console command: {command}")
 
     # Setup ----------------------------------------------------------------------
 
@@ -632,6 +729,11 @@ def create_app(
         return start_setup("teardown", steps)
 
     return app
+
+
+def page_version() -> str:
+    """Names the page's script as it is on disk now. The page learns it from the script's address."""
+    return str(int((config.STATIC_DIR / "app.js").stat().st_mtime))
 
 
 def _versioned_page() -> str:

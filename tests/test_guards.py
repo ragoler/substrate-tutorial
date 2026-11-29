@@ -22,7 +22,7 @@ import subprocess
 import pytest
 
 from tutor import checks, cluster, config, environment, runner, workspace
-from tutor.checks import beginner
+from tutor.checks import common
 from tutor.setup import SetupError, SetupRun, Step
 
 
@@ -148,7 +148,7 @@ def test_grant_check_survives_an_unexpected_configmap(monkeypatch):
     monkeypatch.setattr(cluster, "get_actor", lambda name, atespace=config.ATESPACE: None)
     results = checks.run("inject_the_key", config.Settings())
     assert not results.passed and all(r.label != "The check ran to the end" for r in results)
-    assert beginner.CREDENTIAL_URI.endswith(f"/{config.SECRET_NAMESPACE}/{config.SECRET_NAME}/{config.SECRET_KEY}")
+    assert common.CREDENTIAL_URI.endswith(f"/{config.SECRET_NAMESPACE}/{config.SECRET_NAME}/{config.SECRET_KEY}")
 
 
 def _collect(run):

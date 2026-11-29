@@ -9,7 +9,7 @@ Each step explains one idea, gives you one small thing to build, and checks
 your work. An optional AI tutor looks at what you did and helps when you are
 stuck.
 
-![The tutorial page: lesson, editor, console, and tutor](docs/images/page.png)
+![A step of the tutorial: lesson, editor, console, and tutor](docs/images/page.png)
 
 > [!NOTE]
 > This is an independent project, proposed for the Agent Substrate
@@ -19,19 +19,27 @@ stuck.
 
 A chat agent, one private copy per user, running on Substrate.
 
-The beginner chapter has 14 steps in two parts, and takes about an hour and
-a half to two hours. It ends with a summary page: what you learned, the
-commands worth keeping, and where to go next.
+The course is a set of short chapters. The tutorial opens on a map of them,
+which shows what exists, what you have done, and where to go on.
 
-**Basics.** You write a small Python web server that holds a conversation in
-memory, package it, and run it as a Substrate actor. You suspend it, watch it
-come back with its memory intact, and run several users' agents on one
-worker.
+![The course map: chapters grouped by goal, with your progress](docs/images/map.png)
 
-**A real model.** You connect the agent to Gemini. You watch the call fail,
-because an actor has no network access by default. You open one door with an
-egress policy, and let Substrate's gateway add the API key so the key never
-enters the agent.
+Two chapters exist today. Each ends with a summary page: what you learned,
+the commands worth keeping, and what comes next.
+
+**Your first actor**, 10 steps, about an hour. You write a small Python web
+server that holds a conversation in memory, package it, and run it as a
+Substrate actor. You suspend it, watch it come back with its memory intact,
+and run several users' agents on one worker.
+
+**A real model**, 4 steps, about 40 minutes. You connect the agent to
+Gemini. You watch the call fail, because an actor has no network access by
+default. You open one door with an egress policy, and let Substrate's
+gateway add the API key so the key never enters the agent. This chapter
+starts from where the first one ends, and needs access to Gemini.
+
+More chapters are planned, and the map lists them. [plan.md](plan.md) says
+what they are and how the course will follow Substrate releases.
 
 ## Start
 
@@ -121,7 +129,7 @@ the header the gateway fills in all match the service you use.
 | `workspace/` | Your files: `agent.py`, the Dockerfile, and the YAML you write. |
 | `.tutorial/` | The tutorial's state: the Substrate release it installed from, the `kubectl ate` binary, its kubeconfig, your settings and progress, and your model credential. Only you can read it. |
 | `.env` | Your own settings, such as your Google Cloud project. Optional. |
-| `lessons/` | The course text, starter files, and solutions. |
+| `lessons/` | The course: one folder per chapter, with its text, starter files, and solutions. |
 | `tutor/` | The runner behind the page. |
 
 git ignores `workspace/`, `.tutorial/`, and `.env`.
@@ -140,13 +148,14 @@ To start the course over on the same cluster, delete `workspace/` and
 
 ## Status
 
-The beginner chapter is complete. It is written and tested against Substrate
-v1.0.1, on a local kind cluster and on a GKE cluster that the tutorial
-created. Gemini was reached through Vertex AI, for both the tutor and the
-agent.
+The first two chapters are complete. Their content is written for Substrate
+v1.0.1, and was walked end to end on a local kind cluster and on a GKE
+cluster that the tutorial created, with Gemini reached through Vertex AI
+for both the tutor and the agent. That walk was done when the two chapters
+were still one. It has not been repeated since they were split.
 
 Not verified yet: the Gemini API key path with a real key, and a full run of
-the chapter on Linux. Every full run so far was on macOS.
+the course on Linux. Every full run so far was on macOS.
 
 ## Working on the tutorial
 
@@ -155,15 +164,15 @@ the chapter on Linux. Every full run so far was on macOS.
 .venv/bin/python -m pytest
 ```
 
-The tests need no cluster. To walk the whole chapter against a real one,
-start the tutorial, finish cluster setup in the page, and run:
+The tests need no cluster. To walk every chapter against a real one, start
+the tutorial, finish cluster setup in the page, and run:
 
 ```sh
 TUTORIAL_URL="<the link start.sh printed>" .venv/bin/python tests/e2e/walk.py
 ```
 
 [docs/design.md](docs/design.md) explains how the pieces fit, the lesson
-format, and how to add a step or a page.
+format, and how to add a step, a page, or a chapter.
 
 ## License
 

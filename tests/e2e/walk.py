@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Walks the beginner chapter the way a learner would, against a running tutorial.
+"""Walks the course the way a learner would, chapter by chapter, against a running tutorial.
 
 Start the tutorial with ./start.sh, finish cluster setup in the page, then run
 this with the link start.sh printed, as an argument or in TUTORIAL_URL:
@@ -57,7 +57,7 @@ class Walk:
         session = self.client.post("/api/session", json={"token": token})
         session.raise_for_status()
         self.client.headers["X-Tutor-Session"] = session.json()["session"]
-        self.chapter = lessons.load_chapter()
+        self.course = lessons.load_course()
         self.state = self.client.get("/api/state").json()
         if not self.state["cluster"]["mode"]:
             sys.exit("Set up a cluster in the page first.")
@@ -100,18 +100,19 @@ class Walk:
         return output
 
     def write_solution(self, step: lessons.Step, name: str) -> None:
-        content = lessons.learner_file(self.chapter, step.index, name, "solution", self.variables())
+        chapter = self.course.chapter(step.chapter)
+        content = lessons.learner_file(chapter, step.index, name, "solution", self.variables())
         self.client.put(f"/api/files/{name}", json={"content": content}).raise_for_status()
 
     def check(self, step: lessons.Step) -> dict:
-        response = self.client.post("/api/check", json={"step": step.id})
+        response = self.client.post("/api/check", json={"step": step.key})
         response.raise_for_status()
         return response.json()
 
     def expect_fail(self, step: lessons.Step) -> None:
         """A step must not pass before the learner has done it."""
         if self.check(step)["passed"]:
-            self.failures.append(f"{step.id}: passed before any work was done")
+            self.failures.append(f"{step.key}: passed before any work was done")
             print("    !! passed before any work was done")
 
     def expect_pass(self, step: lessons.Step, wait: float = 0, allow: set[str] = frozenset()) -> None:
@@ -127,7 +128,7 @@ class Walk:
             note = "" if r["ok"] else f"  <- {r['detail'][:200]}"
             print(f"    {'ok  ' if r['ok'] else 'FAIL'} {r['label']}{note}")
         if failed:
-            self.failures.append(f"{step.id}: " + "; ".join(r["label"] for r in failed))
+            self.failures.append(f"{step.key}: " + "; ".join(r["label"] for r in failed))
 
     def wait_for_golden(self, template: str) -> None:
         for _ in range(45):
@@ -145,13 +146,16 @@ class Walk:
         print(f"      -> {output.strip()[:160]}")
         return output
 
-    # The chapter ---------------------------------------------------------------
+    # The chapters --------------------------------------------------------------
 
     def walk(self) -> None:
-        for step in self.chapter.exercises:
-            print(f"\n[{step.index + 1}/{len(self.chapter.exercises)}] {step.title}")
-            self.client.get(f"/api/steps/{step.id}").raise_for_status()
-            getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
+        # In the order of the course: a chapter starts from what the one before it left.
+        for chapter in self.course.chapters:
+            print(f"\n== {chapter.title}")
+            for step in chapter.exercises:
+                print(f"\n[{step.index + 1}/{len(chapter.exercises)}] {step.title}")
+                self.client.get(f"/api/steps/{step.key}").raise_for_status()
+                getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
         if self.wrote_fake_key:
             # Do not leave the fake key behind as if the learner had saved one.
             config.GEMINI_KEY_FILE.unlink(missing_ok=True)
@@ -215,7 +219,7 @@ class Walk:
         self.run("kubectl ate get workers")
         reply = self.chat(8000, "are you still there?")
         if "number 2" not in reply:
-            self.failures.append(f"{step.id}: the reply after the resume did not continue the count: {reply.strip()}")
+            self.failures.append(f"{step.key}: the reply after the resume did not continue the count: {reply.strip()}")
         self.run("curl localhost:8000/history")
         self.expect_pass(step)
 
@@ -248,7 +252,7 @@ class Walk:
         self.run("kubectl ate proxy actor carol 8002:80 -a {{ATESPACE}}")
         reply = self.chat(8002, "My name is Ada. Say hello.")
         if "[model error]" not in reply or "not known" not in reply:
-            self.failures.append(f"{step.id}: expected a name resolution failure, got: {reply.strip()[:200]}")
+            self.failures.append(f"{step.key}: expected a name resolution failure, got: {reply.strip()[:200]}")
         self.expect_pass(step)
 
     def step_egress_policy(self, step):
@@ -260,7 +264,7 @@ class Walk:
         reply = self.chat(8002, "My name is Ada. Say hello.")
         rejection = "HTTP 401" if self.access.mode == modelaccess.VERTEX else "API key not valid"
         if rejection not in reply:
-            self.failures.append(f"{step.id}: expected Google to reject the placeholder with {rejection}, got: {reply.strip()[:200]}")
+            self.failures.append(f"{step.key}: expected Google to reject the placeholder with {rejection}, got: {reply.strip()[:200]}")
         self.expect_pass(step, wait=30)
 
     def step_inject_the_key(self, step):
@@ -285,7 +289,7 @@ class Walk:
         self.run("kubectl ate suspend actor carol -a {{ATESPACE}}")
         reply = self.chat(8002, "What is my name?")
         if self.real_model and "Ada" not in reply:
-            self.failures.append(f"{step.id}: after the resume the model did not recall the name: {reply.strip()[:200]}")
+            self.failures.append(f"{step.key}: after the resume the model did not recall the name: {reply.strip()[:200]}")
         allow = set() if self.real_model else {REAL_MODEL_CHECK}
         self.expect_pass(step, wait=40, allow=allow)
         if not self.real_model:
@@ -297,7 +301,7 @@ class Walk:
             time.sleep(12)
             reply = self.chat(8002, "Say goodbye in three words.")
             if "[model error]" in reply:
-                self.failures.append(f"{step.id}: the agent failed after the Secret was replaced: {reply.strip()[:200]}")
+                self.failures.append(f"{step.key}: the agent failed after the Secret was replaced: {reply.strip()[:200]}")
 
     # Cleaning up ---------------------------------------------------------------
 

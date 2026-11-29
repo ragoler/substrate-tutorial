@@ -16,21 +16,23 @@ How the tutorial is put together, and why.
 ## The pieces
 
 ```
-lessons/            course text, starter files, solutions
+lessons/            the course: course.yaml, and one directory per chapter
 tutor/              the runner: a local web server and the page it serves
   app.py            the API the page calls
-  lessons.py        loads chapters and renders lesson text
+  lessons.py        loads the course and renders lesson text
+  progress.py       which steps the learner has passed, per chapter
   workspace.py      the learner's files
   runner.py         the console: an allowlist of commands, run without a shell
   modelaccess.py    how Gemini is reached: Vertex AI or an API key
   cluster.py        read-only views of the cluster and of local images
   localapp.py       runs the learner's agent locally, and opens actor proxies
-  checks/           one function per step that decides whether it is done
+  checks/           one function per step that decides whether it is done,
+                    in one module per chapter
   evidence.py       the cluster views the tutor is shown
   ai/               the tutor: prompts, and adapters for model providers
   setup/            cluster setup and teardown, for kind and GKE
   static/           the page: HTML, CSS, JavaScript, and the editor
-tests/              unit tests, and an end-to-end walk of the chapter
+tests/              unit tests, and an end-to-end walk of every chapter
 ```
 
 The runner is a FastAPI application served by uvicorn. The page is plain
@@ -39,18 +41,42 @@ the page is the CodeMirror 5 editor, vendored under `tutor/static/vendor`.
 
 ## Lessons
 
+The course is a set of chapters, grouped into tracks. `lessons/course.yaml`
+lists the tracks and the chapters in each, in the order the course map shows
+them. It can also name chapters that are planned. The map lists those
+without a link.
+
 A chapter is a directory under `lessons/`:
 
-- `chapter.yaml` names the chapter and lists its steps in order.
+- `chapter.yaml` names the chapter and lists its steps in order. It also
+  holds what the course map and the release work need:
+
+  | Field | Meaning |
+  |---|---|
+  | `summary`, `level`, `minutes` | What the chapter's card on the map shows |
+  | `starts_from` | The chapter whose end state this one begins with |
+  | `needs` | What must be true before it can be done, such as model access |
+  | `since` | The first Substrate minor release the chapter works with |
+  | `verified` | The Substrate release its walk last passed on |
+  | `revision` | A number raised when the content changes in a way a learner would notice |
+  | `uses` | The Substrate commands and manifest fields the chapter teaches |
+
 - Each step is one markdown file. Its front matter gives the title, the
   files to open in the editor, the name of its check, and its hints.
 - A step with no check is a page to read. It has no exercise, no Check
   button, and no number, and it does not count toward the chapter's total.
-  The chapter ends with one, a summary of what was learned.
+  Every chapter ends with one, a summary of what was learned.
 - `files/<step>/start/` and `files/<step>/solution/` hold the learner's files
   as they should be at the start and at the end of the step. A file a step
   does not list carries over from the step before, so each version of a file
-  exists once.
+  exists once. A chapter's first step takes its files from the last step of
+  the chapter it starts from.
+- `reference.md` is what the tutor is told about the chapter. See "The
+  tutor".
+
+A step is named across the course by its key, `<chapter>/<step>`, such as
+`a-real-model/03-egress-policy`. The page, the progress file, and the API
+all use the key.
 
 Lesson text and files may use `{{NAME}}` variables, such as `{{REGISTRY}}`,
 and `{{#if NAME}}` blocks. `tutor/config.py` and `tutor/modelaccess.py`
@@ -61,10 +87,24 @@ Repository files carry a license header. The runner strips it from the copy
 it gives the learner.
 
 To add a step: write the markdown file, add it to `chapter.yaml`, add its
-start and solution files, and write its check in `tutor/checks/`. To add a
-page, leave out the check and the files. The tests fail if a step names a
-check that does not exist, uses an unknown variable, or shows a command the
-console would refuse.
+start and solution files, and write its check in the chapter's module under
+`tutor/checks/`. To add a page, leave out the check and the files. To add a
+chapter: make its directory, with `chapter.yaml`, `reference.md`, and a
+closing page, add it to a track in `course.yaml`, add a module for its
+checks, and teach `tests/e2e/walk.py` its steps. The tests fail if a step
+names a check that does not exist, uses an unknown variable, or shows a
+command the console would refuse.
+
+## Progress
+
+`.tutorial/progress.json` records, per chapter, which steps were passed and
+how often each was checked. When the last step of a chapter is passed, it
+also records the chapter's `revision`, so the course map can say when a
+chapter changed after the learner finished it.
+
+Before chapters existed the file named steps by their id alone. The runner
+converts such a file when it starts, and keeps the old one as
+`progress-v1.json`.
 
 ## Checks
 
@@ -88,7 +128,9 @@ command. Each time the runner sends the tutor model:
 
 - a system prompt with its role and rules,
 - a short reference of the Substrate concepts, commands, and manifest fields
-  the course uses, so it does not have to recall them,
+  the learner has met, so it does not have to recall them. Each chapter has
+  its own, in `reference.md`. The tutor is sent the reference of the step's
+  chapter and of every chapter that one builds on,
 - the lesson text, the check results, the step's files, the latest console
   commands with their output, and a few views of the cluster.
 
@@ -110,7 +152,15 @@ The tutor's answer is rendered as markdown with raw HTML escaped.
 
 ## The page
 
-The page has four panes: the lesson, the editor, the console, and the tutor.
+The page has two views. The **course map** shows the tracks and, for each
+chapter, a card with its level, length, progress, the chapter it starts
+from, and anything it still needs. The page opens on the map every time,
+with one button that continues where the learner left off. Planned chapters
+appear as cards without a button.
+
+The **chapter view** has four panes: the lesson, the editor, the console,
+and the tutor. Its step menu and progress bar cover the chapter on screen.
+After a chapter's last page, Next leads back to the map.
 
 - **The editor saves as the learner types.** There is no Save button. A
   pending edit is written before a console command, a check, or a tutor

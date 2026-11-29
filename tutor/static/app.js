@@ -20,7 +20,11 @@
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  steps: [],
+  course: { tracks: [] },
+  view: "", // "map" or "chapter": which of the two the page shows
+  current: "", // the step the learner left, as "chapter/step"
+  chapter: null, // the chapter of the step on screen
+  steps: [], // that chapter's steps
   step: null,
   tutor: { available: false },
   settings: {},
@@ -40,6 +44,19 @@ const state = {
 
 const SESSION_KEY = "tutor-session";
 let session = sessionStorage.getItem(SESSION_KEY) || "";
+
+// Which version of this script the page runs: the "v" in the script's own address.
+// The server compares it with the script it has now, and tells a page that was
+// left open across an update of the tutorial to reload.
+const PAGE_VERSION = new URL(document.currentScript.src).searchParams.get("v") || "";
+
+function reloadOnce() {
+  const KEY = "tutor-reloaded";
+  // Not twice in a row: a reload that did not help must not loop.
+  if (Date.now() - Number(sessionStorage.getItem(KEY) || 0) < 15000) return;
+  sessionStorage.setItem(KEY, String(Date.now()));
+  location.reload();
+}
 
 // Trades the launch token in the link's fragment for a session secret.
 async function openSession() {
@@ -63,12 +80,13 @@ function showSignedOut(detail) {
   sessionStorage.removeItem(SESSION_KEY);
   session = "";
   document.querySelector("main").hidden = true;
+  $("map").hidden = true;
   $("signed-out").hidden = false;
   $("signed-out-detail").textContent = detail || "";
 }
 
 async function api(path, options = {}) {
-  const init = { method: options.method || "GET", headers: { "X-Tutor-Session": session } };
+  const init = { method: options.method || "GET", headers: { "X-Tutor-Session": session, "X-Tutor-Page": PAGE_VERSION } };
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
@@ -81,7 +99,9 @@ async function api(path, options = {}) {
   if (!response.ok) {
     let detail = response.statusText;
     try {
-      detail = (await response.json()).detail || detail;
+      const body = await response.json();
+      detail = body.detail || detail;
+      if (response.status === 409 && body.reload) reloadOnce();
     } catch (_) { /* not JSON */ }
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
@@ -339,13 +359,15 @@ function renderResults(results, passed) {
 }
 
 // Back and Next sit above the lesson and again beside Check my work. Next stands out once the step is passed.
+// After a chapter's last step, Next leads back to the course map.
 function renderNav() {
   const step = state.step;
+  const onward = step.passed || !step.next;
   for (const button of document.querySelectorAll(".prev-button")) button.disabled = !step.previous;
   for (const button of document.querySelectorAll(".next-button")) {
-    button.disabled = !step.next;
-    button.classList.toggle("primary", Boolean(step.passed && step.next));
-    button.classList.toggle("ghost", !(step.passed && step.next));
+    button.textContent = step.next ? "Next" : "Course map";
+    button.classList.toggle("primary", onward);
+    button.classList.toggle("ghost", !onward);
   }
 }
 
@@ -362,7 +384,13 @@ async function loadStep(id) {
 async function loadStepContent(id) {
   await flushSave();
   const step = await api(`/api/steps/${id}`);
+  // The step exists and is here: now it is safe to leave the map.
+  showChapterView();
   state.step = step;
+  state.current = step.id;
+  state.chapter = chapterOf(step.id);
+  state.steps = state.chapter.steps;
+  $("chapter-title").textContent = state.chapter.title;
   state.hintsShown = 0;
   const viewed = state.openFile;
   state.openFile = null;
@@ -393,6 +421,146 @@ async function loadStepContent(id) {
   if (outline) outline.passed = step.passed;
   renderOutline();
   if (step.needs_cluster && !state.cluster.mode) openSetup();
+}
+
+// Course map ------------------------------------------------------------------
+
+function allChapters() {
+  return state.course.tracks.flatMap((track) => track.chapters);
+}
+
+// A step's key is "chapter/step".
+function chapterOf(key) {
+  const id = key.split("/")[0];
+  return allChapters().find((chapter) => chapter.id === id);
+}
+
+async function showMap() {
+  await flushSave();
+  state.view = "map";
+  $("map").hidden = false;
+  document.querySelector("main").hidden = true;
+  $("chapter-nav").hidden = true;
+  $("map-button").hidden = true;
+  $("map-notice").hidden = true;
+  renderMap();
+  $("map").scrollTop = 0;
+  // What was passed since the page last asked.
+  try {
+    await refreshState();
+  } catch (_) { /* the map still shows what the page knew */ }
+}
+
+function showChapterView() {
+  if (state.view === "chapter") return;
+  state.view = "chapter";
+  $("map").hidden = true;
+  document.querySelector("main").hidden = false;
+  $("chapter-nav").hidden = false;
+  $("map-button").hidden = false;
+  // Nothing can scroll while it is hidden. Show the latest lines of both panels.
+  output.scrollTop = output.scrollHeight;
+  $("tutor-messages").scrollTop = $("tutor-messages").scrollHeight;
+}
+
+// Opens a step from the map. The map stays, with the reason, when the step cannot be loaded.
+async function openStep(key) {
+  const notice = $("map-notice");
+  notice.hidden = true;
+  try {
+    await loadStep(key);
+  } catch (err) {
+    notice.textContent = `That step could not be opened: ${err.message}`;
+    notice.hidden = false;
+  }
+}
+
+// The chapter the map sends the learner to: the one they are in, or the first one still to do.
+function chapterToContinue() {
+  const chapters = allChapters();
+  const here = state.current ? chapterOf(state.current) : null;
+  if (here && !here.done) return here;
+  return chapters.find((chapter) => !chapter.done) || null;
+}
+
+function describeChapter(chapter) {
+  const level = chapter.level ? chapter.level[0].toUpperCase() + chapter.level.slice(1) : "";
+  const steps = `${chapter.total} step${chapter.total === 1 ? "" : "s"}`;
+  return [level, chapter.minutes ? `about ${chapter.minutes} minutes` : "", steps].filter(Boolean).join(" · ");
+}
+
+function chapterStatus(chapter) {
+  if (chapter.done) return "Done ✓";
+  if (chapter.started) return `${chapter.passed} of ${chapter.total}`;
+  return "Not started";
+}
+
+function chapterCard(chapter, next) {
+  const card = element("article", ["card", chapter.done ? "done" : "", chapter === next ? "current" : ""].join(" ").trim());
+  const head = element("div", "card-head");
+  head.append(element("h3", "", chapter.title), element("span", "status", chapterStatus(chapter)));
+  card.append(head, element("p", "", chapter.summary), element("p", "meta", describeChapter(chapter)));
+  const marks = element("div", "progress");
+  for (const step of chapter.steps) {
+    if (step.page) continue;
+    const mark = element("i", step.passed ? "passed" : "");
+    mark.title = step.title;
+    marks.append(mark);
+  }
+  card.append(marks);
+  if (chapter.starts_from) {
+    const from = chapter.starts_from;
+    card.append(element("p", "note", from.done
+      ? `Starts from "${from.title}", which you have finished.`
+      : `Starts from "${from.title}", which you have not finished yet.`));
+  }
+  if (chapter.needs) card.append(element("p", "note warn", `Needs access to Gemini. ${chapter.needs}`));
+  if (chapter.updated) card.append(element("p", "note", "Updated since you finished it."));
+  const label = chapter.done ? "Open again" : chapter.started ? "Continue" : "Start";
+  const open = element("button", chapter === next ? "primary" : "ghost", label);
+  open.addEventListener("click", () => openStep(chapter.resume));
+  card.append(open);
+  return card;
+}
+
+function plannedCard(item) {
+  const card = element("article", "card planned");
+  const head = element("div", "card-head");
+  head.append(element("h3", "", item.title), element("span", "status", "Planned"));
+  card.append(head, element("p", "", item.summary));
+  return card;
+}
+
+function renderMap() {
+  const next = chapterToContinue();
+  const banner = $("map-continue");
+  banner.hidden = false;
+  const button = $("map-continue-button");
+  if (!next) {
+    $("map-continue-label").textContent = "All done";
+    $("map-continue-where").textContent = "You have finished every chapter there is so far.";
+    button.hidden = true;
+  } else {
+    const step = next.steps.find((s) => s.id === next.resume) || next.steps[0];
+    const begun = allChapters().some((chapter) => chapter.started);
+    $("map-continue-label").textContent = next.started ? "Continue" : begun ? "Next chapter" : "Start here";
+    $("map-continue-where").textContent = next.started ? `${next.title}: ${step.title}` : next.title;
+    button.hidden = false;
+    button.textContent = next.started ? "Continue" : "Start";
+    button.onclick = () => openStep(next.resume);
+  }
+  const tracks = $("map-tracks");
+  tracks.replaceChildren();
+  for (const track of state.course.tracks) {
+    if (!track.chapters.length && !track.planned.length) continue;
+    const section = element("section", "track");
+    section.append(element("h2", "", track.title), element("p", "", track.summary));
+    const cards = element("div", "cards");
+    for (const chapter of track.chapters) cards.append(chapterCard(chapter, next));
+    for (const item of track.planned) cards.append(plannedCard(item));
+    section.append(cards);
+    tracks.append(section);
+  }
 }
 
 // Console ---------------------------------------------------------------------
@@ -646,7 +814,7 @@ function markStepInTutor(step) {
   const messages = $("tutor-messages");
   // A step the learner left without any exchange leaves no empty section behind.
   while (messages.lastChild && messages.lastChild.matches(".step-mark, .intro")) messages.lastChild.remove();
-  const title = step.page ? step.title : `Step ${step.number} · ${step.title}`;
+  const title = `${step.chapter.title} · ${step.page ? step.title : `Step ${step.number} · ${step.title}`}`;
   const marks = messages.querySelectorAll(".step-mark");
   // After a reload the restored panel may already end in this step's section.
   if (!marks.length || marks[marks.length - 1].textContent !== title) messages.append(element("div", "step-mark", title));
@@ -869,7 +1037,7 @@ async function saveSettings() {
     }));
     $("settings-dialog").close();
     // The lesson text names the model service and the agent's port, so show it again.
-    if (state.step) await loadStep(state.step.id);
+    if (state.view === "chapter") await loadStep(state.step.id);
   } catch (err) {
     $("settings-status").textContent = err.message;
   }
@@ -957,7 +1125,13 @@ function keepTranscript() {
 // Startup ---------------------------------------------------------------------
 
 function applyState(data) {
-  state.steps = data.chapter.steps;
+  state.course = data.course;
+  state.current = data.current;
+  if (state.step) {
+    // The same chapter, with what the learner has passed since.
+    state.chapter = chapterOf(state.step.id);
+    state.steps = state.chapter.steps;
+  }
   state.tutor = data.tutor;
   state.settings = data.settings;
   state.model = data.model;
@@ -971,6 +1145,7 @@ function applyState(data) {
   badge.classList.toggle("missing", !state.cluster.mode);
   $("tutor-model").textContent = state.tutor.available ? `· ${state.tutor.model}` : "· hints only";
   renderOutline();
+  if (state.view === "map") renderMap();
   return data;
 }
 
@@ -983,7 +1158,8 @@ $("hint-button").addEventListener("click", showHint);
 $("solution-button").addEventListener("click", showSolution);
 $("reset-button").addEventListener("click", resetStep);
 for (const button of document.querySelectorAll(".prev-button")) button.addEventListener("click", () => state.step.previous && loadStep(state.step.previous));
-for (const button of document.querySelectorAll(".next-button")) button.addEventListener("click", () => state.step.next && loadStep(state.step.next));
+for (const button of document.querySelectorAll(".next-button")) button.addEventListener("click", () => (state.step.next ? loadStep(state.step.next) : showMap()));
+$("map-button").addEventListener("click", showMap);
 $("step-select").addEventListener("change", (event) => loadStep(event.target.value));
 $("cluster-badge").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);
@@ -1011,7 +1187,8 @@ for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio
     const data = await refreshState();
     restoreTranscript();
     keepTranscript();
-    await loadStep(data.current);
+    // The tutorial opens on the course map every time.
+    await showMap();
     if (data.setup.running) openSetup();
     refreshJobs();
     setInterval(refreshJobs, 4000);

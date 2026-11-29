@@ -1,0 +1,49 @@
+title: Your first actor
+summary: Write a small chat agent in Python and run it on Substrate, one private copy per user.
+level: beginner
+minutes: 60
+needs:
+  model: false
+# The first Substrate minor release this chapter works with, and the release
+# its walk last passed on.
+since: "1.0"
+verified: "1.0.1"
+# Raised when the content changes in a way a learner would notice.
+revision: 1
+# The Substrate commands and manifest fields this chapter teaches. A new
+# release is compared against this list to find the chapters it touches.
+uses:
+  - kubectl ate create atespace
+  - kubectl ate get atespaces
+  - kubectl ate create actor-template
+  - kubectl ate get actor-templates
+  - kubectl ate delete actor-template
+  - kubectl ate create actor
+  - kubectl ate get actor
+  - kubectl ate get actors
+  - kubectl ate proxy actor
+  - kubectl ate logs actor
+  - kubectl ate suspend actor
+  - kubectl ate get workers
+  - WorkerPool.spec.replicas
+  - WorkerPool.spec.workerImage
+  - WorkerPool.spec.sandboxClasses
+  - WorkerPool.spec.template.resources
+  - ActorTemplate.workerSelector
+  - ActorTemplate.containers.image
+  - ActorTemplate.containers.wakeupProbe
+  - ActorTemplate.resources.limits
+  - ActorTemplate.snapshotConfig.preferredFidelity
+steps:
+  - 01-meet-the-cluster
+  - 02-write-the-agent
+  - 03-give-it-a-memory
+  - 04-ready-endpoint
+  - 05-package-it
+  - 06-worker-pool
+  - 07-actor-template
+  - 08-first-actor
+  - 09-suspend-and-resume
+  - 10-two-users
+  # A closing page. It has no check, so it is not counted as a step.
+  - 11-what-you-learned

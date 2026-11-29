@@ -1,0 +1,34 @@
+# The course: its tracks, and the chapters in each, in the order the map shows
+# them. A chapter is a directory next to this file. A planned entry is a
+# chapter that does not exist yet; the map lists it without a link.
+title: Agent Substrate Tutorial
+tracks:
+  - id: build
+    title: Build
+    summary: Grow one chat agent, from a single file into a service for many users.
+    chapters:
+      - your-first-actor
+      - a-real-model
+    planned:
+      - title: State that lasts
+        summary: Keep notes in a file, see what each kind of snapshot keeps, and move an actor to a new version without losing its data.
+      - title: Save points and copies
+        summary: Tag a conversation, start new users from it, revert a bad turn, and recover a crashed actor.
+      - title: A front door for many users
+        summary: Write a Python service that creates an actor per user and suspends the idle ones.
+  - id: operate
+    title: Operate
+    summary: Keep agents running well as more people use them.
+    planned:
+      - title: When the pool is full
+        summary: Size workers, add a second pool, watch a request wait for room, and handle a worker shutting down.
+      - title: See what is happening
+        summary: Read lifecycle logs, follow one request as a trace, and read wake-up and crash metrics.
+  - id: secure
+    title: Secure
+    summary: Decide what an agent may reach, and who may manage it.
+    planned:
+      - title: Network rules in depth
+        summary: Wildcards, ports, WebSockets, reading a denial, and a signed actor identity in place of a secret.
+      - title: Who may do what
+        summary: Create a second identity, grant it a role in one atespace, and see a denial.

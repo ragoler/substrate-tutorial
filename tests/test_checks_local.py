@@ -21,12 +21,19 @@ import pytest
 
 from tutor import checks, cluster, config, lessons, workspace
 
-LOCAL_STEPS = ["02-write-the-agent", "03-give-it-a-memory", "04-ready-endpoint", "11-a-real-model"]
+FIRST = "your-first-actor"
+MODEL = "a-real-model"
+LOCAL_STEPS = [
+    f"{FIRST}/02-write-the-agent",
+    f"{FIRST}/03-give-it-a-memory",
+    f"{FIRST}/04-ready-endpoint",
+    f"{MODEL}/01-a-real-model",
+]
 
 
 @pytest.fixture
-def chapter():
-    return lessons.load_chapter()
+def course():
+    return lessons.load_course()
 
 
 @pytest.fixture
@@ -36,25 +43,26 @@ def pushed_images(monkeypatch):
     monkeypatch.setattr(cluster, "pushed_image", lambda tag, registry: f"{registry}/{config.IMAGE_NAME}@sha256:{tag}")
 
 
-def _put(chapter, step_id, kind, settings=None):
-    step = chapter.step(step_id)
+def _put(course, key, kind, settings=None):
+    """Writes agent.py as one step starts or ends. key names the step as "chapter/step"."""
+    chapter, step = course.step(key)
     variables = config.lesson_variables(settings or config.Settings())
     workspace.write("agent.py", lessons.learner_file(chapter, step.index, "agent.py", kind, variables))
     return step
 
 
-@pytest.mark.parametrize("step_id", LOCAL_STEPS)
-def test_solution_passes(chapter, pushed_images, step_id):
-    step = _put(chapter, step_id, "solution")
+@pytest.mark.parametrize("key", LOCAL_STEPS)
+def test_solution_passes(course, pushed_images, key):
+    step = _put(course, key, "solution")
     results = checks.run(step.check, config.Settings())
     assert results.passed, [r for r in results if not r.ok]
 
 
-def test_model_step_follows_the_access_method(chapter, pushed_images):
+def test_model_step_follows_the_access_method(course, pushed_images):
     vertex = config.Settings(model_access="vertex", vertex_project="a-project")
     key = config.Settings(model_access="api-key")
     # The Vertex solution passes the Vertex check and sends a bearer token.
-    step = _put(chapter, "11-a-real-model", "solution", vertex)
+    step = _put(course, f"{MODEL}/01-a-real-model", "solution", vertex)
     source = workspace.read("agent.py")
     assert "aiplatform.googleapis.com/v1/projects/a-project/" in source and "VERTEX_ACCESS_TOKEN" in source
     results = checks.run(step.check, vertex)
@@ -62,38 +70,38 @@ def test_model_step_follows_the_access_method(chapter, pushed_images):
     assert any("'Bearer placeholder'" in r.label for r in results)
     # The same file does not satisfy the API key check, and the other way around.
     assert not checks.run(step.check, key).passed
-    _put(chapter, "11-a-real-model", "solution", key)
+    _put(course, f"{MODEL}/01-a-real-model", "solution", key)
     assert checks.run(step.check, key).passed
     assert not checks.run(step.check, vertex).passed
 
 
-@pytest.mark.parametrize("step_id", LOCAL_STEPS)
-def test_start_state_fails(chapter, pushed_images, step_id):
-    step = _put(chapter, step_id, "start")
+@pytest.mark.parametrize("key", LOCAL_STEPS)
+def test_start_state_fails(course, pushed_images, key):
+    step = _put(course, key, "start")
     results = checks.run(step.check, config.Settings())
     assert not results.passed
     assert all(r.detail for r in results if not r.ok), "every failure explains itself"
 
 
-def test_missing_file_is_reported(chapter):
+def test_missing_file_is_reported(course):
     results = checks.run("write_the_agent", config.Settings())
     assert [r.label for r in results] == ["agent.py exists"]
 
 
-def test_syntax_error_names_the_line(chapter):
+def test_syntax_error_names_the_line(course):
     workspace.write("agent.py", "def broken(:\n    pass\n")
     results = checks.run("write_the_agent", config.Settings())
     assert not results.passed and "Line 1" in results[-1].detail
 
 
-def test_crashing_agent_shows_its_output(chapter):
+def test_crashing_agent_shows_its_output(course):
     workspace.write("agent.py", "raise SystemExit('boom at startup')\n")
     results = checks.run("write_the_agent", config.Settings())
     assert not results.passed and "boom at startup" in results[-1].detail
 
 
-def test_history_kept_in_a_file_is_rejected(chapter):
-    step = _put(chapter, "03-give-it-a-memory", "solution")
+def test_history_kept_in_a_file_is_rejected(course):
+    step = _put(course, f"{FIRST}/03-give-it-a-memory", "solution")
     source = workspace.read("agent.py").replace(
         "history = []",
         "import pathlib\nhistory = json.loads(pathlib.Path('h.json').read_text()) if pathlib.Path('h.json').exists() else []",
@@ -106,9 +114,9 @@ def test_history_kept_in_a_file_is_rejected(chapter):
     assert not results.passed and "process memory" in results[-1].label
 
 
-def test_model_step_accepts_a_message_recorded_before_the_reply(chapter, pushed_images):
+def test_model_step_accepts_a_message_recorded_before_the_reply(course, pushed_images):
     # Step 3 lets the learner record the user's message before or after asking for the reply.
-    step = _put(chapter, "11-a-real-model", "solution")
+    step = _put(course, f"{MODEL}/01-a-real-model", "solution")
     source = workspace.read("agent.py")
     before = '        reply = think(message)\n        history.append({"role": "user", "text": message})\n'
     after = '        history.append({"role": "user", "text": message})\n        reply = think(message)\n'
@@ -118,9 +126,9 @@ def test_model_step_accepts_a_message_recorded_before_the_reply(chapter, pushed_
     assert results.passed, [r for r in results if not r.ok]
 
 
-def test_history_in_the_models_shape_is_rejected(chapter, pushed_images):
+def test_history_in_the_models_shape_is_rejected(course, pushed_images):
     # Later steps read /history as {"role": "user" or "agent", "text": ...}.
-    step = _put(chapter, "11-a-real-model", "solution")
+    step = _put(course, f"{MODEL}/01-a-real-model", "solution")
     source = workspace.read("agent.py")
     changed = source.replace('history.append({"role": "agent", "text": reply})', 'history.append({"role": "model", "parts": [{"text": reply}]})')
     assert changed != source
@@ -129,8 +137,8 @@ def test_history_in_the_models_shape_is_rejected(chapter, pushed_images):
     assert [r.label for r in results if not r.ok and "recorded as before" in r.label]
 
 
-def test_key_in_code_is_rejected(chapter, pushed_images):
-    step = _put(chapter, "11-a-real-model", "solution")
+def test_key_in_code_is_rejected(course, pushed_images):
+    step = _put(course, f"{MODEL}/01-a-real-model", "solution")
     workspace.write("agent.py", workspace.read("agent.py").replace('os.environ.get("GEMINI_API_KEY", "placeholder")', '"hard-coded-key"'))
     results = checks.run(step.check, config.Settings())
     failed = [r.label for r in results if not r.ok]

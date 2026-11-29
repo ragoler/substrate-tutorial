@@ -67,6 +67,5 @@ You wrote an ordinary Python program, packaged it, and gave Substrate a
 pool and a template. Now any number of users can each have a private copy
 that remembers its conversation and only uses hardware while it is busy.
 
-Next, the agent gets a real model behind it.
-
-Press **Check my work**.
+Press **Check my work**. Then press **Next** for a summary of the chapter
+and a look at what comes after it.

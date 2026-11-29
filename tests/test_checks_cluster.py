@@ -16,7 +16,7 @@
 """Checks that read the cluster, tested against canned cluster answers."""
 
 from tutor import checks, cluster, config
-from tutor.checks import Results, beginner
+from tutor.checks import Results, a_real_model
 
 IMAGE = "localhost:5001/chat-agent@sha256:abc"
 
@@ -86,15 +86,26 @@ def test_trust_bundle_path_is_found():
         "containers": [{"volumeMounts": [{"name": "trust", "mountPath": "/run/ate/egress-trust-bundle/"}]}],
         "volumes": [{"name": "trust", "systemInfo": {"dataSources": [{"trustBundle": {"names": ["egress-mitm.ate.dev"], "path": "trust-bundle.pem"}}]}}],
     }
-    assert beginner._trust_bundle_path(template) == "/run/ate/egress-trust-bundle/trust-bundle.pem"
+    assert a_real_model._trust_bundle_path(template) == "/run/ate/egress-trust-bundle/trust-bundle.pem"
     template["containers"][0]["volumeMounts"] = []
-    assert beginner._trust_bundle_path(template) is None
+    assert a_real_model._trust_bundle_path(template) is None
 
 
 def test_model_rule_is_found_only_for_the_right_host():
     host = config.GEMINI_API_HOST
     policy = {"rules": [{"https": {"hostnames": ["example.com"]}}, {"https": {"hostnames": [host]}}]}
-    assert beginner._model_rule(policy, host) == {"hostnames": [host]}
-    assert beginner._model_rule({"rules": [{"http": {"hostnames": [host]}}]}, host) is None
-    assert beginner._model_rule(None, host) is None
+    assert a_real_model._model_rule(policy, host) == {"hostnames": [host]}
+    assert a_real_model._model_rule({"rules": [{"http": {"hostnames": [host]}}]}, host) is None
+    assert a_real_model._model_rule(None, host) is None
     assert isinstance(Results(), list)
+
+
+def test_a_crashed_actor_is_told_to_revert():
+    from tutor.checks import common
+
+    results = Results()
+    common.expect_running(results, "carol", {"status": {"state": "ACTOR_STATE_CRASHED"}})
+    assert "kubectl ate revert actor carol" in results[0].detail
+    results = Results()
+    common.expect_running(results, "carol", {"status": {"state": "ACTOR_STATE_SUSPENDED"}})
+    assert "revert" not in results[0].detail and "resumes it" in results[0].detail

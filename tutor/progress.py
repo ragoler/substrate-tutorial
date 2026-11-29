@@ -12,44 +12,133 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which steps the learner has passed. Saved to PROGRESS_FILE."""
+"""Which steps the learner has passed. Saved to PROGRESS_FILE.
+
+Progress is kept per chapter. A step is named by its key, "chapter/step":
+
+    {"version": 2,
+     "chapters": {"<chapter>": {"steps": {"<step>": {"passed": true, "attempts": 2, "passed_at": 1795827965}},
+                                "finished_revision": 1}},
+     "current": "<chapter>/<step>"}
+
+finished_revision is the chapter's revision at the time the learner passed
+its last step. It lets the course map say when a chapter changed afterwards.
+"""
 
 from __future__ import annotations
 
 import json
 import time
+from typing import Callable
 
 from . import config
 
+VERSION = 2
+
+
+def _empty() -> dict:
+    return {"version": VERSION, "chapters": {}, "current": ""}
+
+
+def _read() -> dict | None:
+    """The progress file, if it holds progress in today's form."""
+    try:
+        data = json.loads(config.PROGRESS_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) and data.get("version") == VERSION else None
+
 
 def load() -> dict:
-    try:
-        return json.loads(config.PROGRESS_FILE.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {"steps": {}, "current": ""}
+    data = _read()
+    if data is None:
+        # No file, or one this version cannot read. migrate() converts a file from before chapters existed.
+        return _empty()
+    # A file edited by hand may hold anything. Keep what has the right shape.
+    chapters = data.get("chapters")
+    data["chapters"] = {
+        chapter_id: {**recorded, "steps": recorded["steps"] if isinstance(recorded.get("steps"), dict) else {}}
+        for chapter_id, recorded in (chapters if isinstance(chapters, dict) else {}).items()
+        if isinstance(recorded, dict)
+    }
+    data["current"] = data["current"] if isinstance(data.get("current"), str) else ""
+    return data
 
 
 def _save(data: dict) -> None:
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if config.PROGRESS_FILE.is_file() and _read() is None:
+        # About to replace a file this version could not read: keep it, in case it mattered.
+        config.PROGRESS_FILE.replace(config.PROGRESS_FILE.with_name("progress-unreadable.json"))
     config.PROGRESS_FILE.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def record_check(step_id: str, passed: bool) -> dict:
+def _split(key: str) -> tuple[str, str]:
+    chapter_id, _, step_id = key.partition("/")
+    return chapter_id, step_id
+
+
+def entry(data: dict, key: str) -> dict:
+    """What is recorded for one step. Empty when the step was never checked."""
+    chapter_id, step_id = _split(key)
+    return data["chapters"].get(chapter_id, {}).get("steps", {}).get(step_id, {})
+
+
+def chapter(data: dict, chapter_id: str) -> dict:
+    """What is recorded for one chapter."""
+    return data["chapters"].get(chapter_id, {})
+
+
+def record_check(key: str, passed: bool) -> dict:
     data = load()
-    entry = data["steps"].setdefault(step_id, {"passed": False, "attempts": 0})
-    entry["attempts"] += 1
-    if passed and not entry["passed"]:
-        entry["passed"] = True
-        entry["passed_at"] = int(time.time())
+    chapter_id, step_id = _split(key)
+    steps = data["chapters"].setdefault(chapter_id, {"steps": {}}).setdefault("steps", {})
+    step = steps.setdefault(step_id, {"passed": False, "attempts": 0})
+    step["attempts"] += 1
+    if passed and not step["passed"]:
+        step["passed"] = True
+        step["passed_at"] = int(time.time())
     _save(data)
-    return entry
+    return step
 
 
-def set_current(step_id: str) -> None:
+def mark_finished(chapter_id: str, revision: int) -> None:
+    """Notes the revision of a chapter whose every step the learner has passed."""
     data = load()
-    data["current"] = step_id
+    data["chapters"].setdefault(chapter_id, {"steps": {}})["finished_revision"] = revision
+    _save(data)
+
+
+def set_current(key: str) -> None:
+    data = load()
+    data["current"] = key
     _save(data)
 
 
 def reset() -> None:
-    _save({"steps": {}, "current": ""})
+    _save(_empty())
+
+
+def migrate(key_of_old_id: Callable[[str], str | None]) -> bool:
+    """Converts a progress file from before chapters existed. Returns whether it did.
+
+    The old file named steps by their id alone. key_of_old_id maps such an id
+    to today's key, or to nothing for a step that no longer exists. The old
+    file is kept next to the new one.
+    """
+    try:
+        old = json.loads(config.PROGRESS_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
+    if not isinstance(old, dict) or old.get("version") == VERSION or not isinstance(old.get("steps"), dict):
+        return False
+    data = _empty()
+    for step_id, recorded in old["steps"].items():
+        key = key_of_old_id(step_id)
+        if key and isinstance(recorded, dict):
+            chapter_id, new_id = _split(key)
+            data["chapters"].setdefault(chapter_id, {"steps": {}})["steps"][new_id] = recorded
+    data["current"] = key_of_old_id(str(old.get("current", ""))) or ""
+    config.PROGRESS_FILE.with_name("progress-v1.json").write_text(json.dumps(old, indent=2) + "\n")
+    config.PROGRESS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    return True

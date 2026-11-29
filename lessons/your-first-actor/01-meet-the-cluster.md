@@ -56,7 +56,7 @@ The parts that do their work out of sight:
 - `atelet` runs once on every node. It saves actors when they are suspended
   and restores them when they resume.
 - `atenet-egress` is the way out. Everything an actor sends to the internet
-  goes through it. The last steps of this course are about it.
+  goes through it. The chapter "A real model" is about it.
 - `k8s-credential-provider` hands `atenet-egress` the secrets it adds to
   outgoing requests, such as an API key.
 - `ate-idp-server` publishes the keys that let other services verify an

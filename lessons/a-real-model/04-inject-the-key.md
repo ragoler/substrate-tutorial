@@ -114,7 +114,7 @@ curl -X POST localhost:8002/chat -d '{"message": "My name is Ada. Say hello."}'
 
 A real answer, from a real model, through a door you opened yourself.
 
-Now put everything from this chapter together. Suspend Carol, then ask her
+Now put everything you have learned together. Suspend Carol, then ask her
 something only the earlier conversation can answer:
 
 ```console

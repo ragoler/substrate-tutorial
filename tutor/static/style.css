@@ -51,6 +51,8 @@ button.danger { color: var(--bad); border-color: #e3b5b1; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 4px; font-size: 13px; }
 input, select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: var(--paper); }
 .spacer { flex: 1; }
+/* An element with the hidden attribute stays hidden, whatever its class says about display. */
+[hidden] { display: none !important; }
 code { font-family: var(--mono); font-size: 0.92em; }
 
 /* Top bar ----------------------------------------------------------------- */
@@ -66,7 +68,39 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .badge { font-size: 13px; border-radius: 999px; padding: 3px 11px; background: var(--wash); }
 .badge.missing { background: var(--warn-wash); border-color: #e2c275; }
 
+.chapter-nav { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.chapter-title { font-weight: 600; white-space: nowrap; }
+
 .signed-out { margin: 4rem auto; max-width: 560px; padding: 0 20px; }
+
+/* Course map -------------------------------------------------------------- */
+
+.map { flex: 1; min-height: 0; overflow-y: auto; }
+.map-inner { max-width: 1040px; margin: 0 auto; padding: 22px 24px 40px; }
+.map h1 { margin: 0; font-size: 26px; }
+.map-intro { margin: 4px 0 0; color: var(--muted); }
+.map-notice { margin: 14px 0 0; padding: 8px 12px; border-radius: 6px; background: #fdecea; color: var(--bad); }
+.map-continue { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 18px; padding: 14px 18px; background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; }
+.map-continue .label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.map-continue .where { font-size: 17px; font-weight: 600; }
+.track { margin-top: 26px; }
+.track h2 { margin: 0; font-size: 18px; }
+.track > p { margin: 2px 0 10px; color: var(--muted); font-size: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+.card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.card h3 { margin: 0; font-size: 16px; }
+.card .status { font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--muted); }
+.card.done .status { color: var(--good); }
+.card p { margin: 0; font-size: 14px; }
+.card .meta { color: var(--muted); font-size: 13px; }
+.card .note { color: var(--muted); font-size: 13px; }
+.card .note.warn { color: var(--ink); background: var(--warn-wash); border-radius: 6px; padding: 5px 8px; }
+.card .progress { margin: 2px 0; flex-wrap: wrap; }
+.card button { align-self: flex-start; margin-top: auto; }
+.card.current { border-color: var(--accent); }
+.card.planned { background: none; border-style: dashed; }
+.card.planned h3, .card.planned p { color: var(--muted); }
 
 /* Layout ------------------------------------------------------------------ */
 

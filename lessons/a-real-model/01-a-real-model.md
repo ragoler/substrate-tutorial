@@ -11,6 +11,9 @@ hints:
 ---
 ## Give the agent a brain
 
+This chapter starts from the agent you built in "Your first actor", and
+from the cluster as that chapter left it.
+
 So far `think()` only repeats what it hears. Now it will ask a real model,
 Gemini, through {{MODEL_SERVICE}}.
 
@@ -88,7 +91,7 @@ def ask_model(message):
    Change nothing else. The agent still records the conversation in
    `history` the same way.
 
-One line in the block matters for the rest of the course: `CREDENTIAL`. The
+One line in the block matters for the rest of this chapter: `CREDENTIAL`. The
 agent reads its {{CREDENTIAL}} from the environment variable
 `{{CREDENTIAL_ENV}}`, and sends the word `placeholder` when that variable is
 not set. The next three steps are about that placeholder.

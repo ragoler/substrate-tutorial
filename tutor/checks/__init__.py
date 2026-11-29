@@ -83,4 +83,4 @@ def run(name: str, settings: Settings) -> Results:
 
 
 def _load() -> None:
-    from . import beginner  # noqa: F401  (registers its checks on import)
+    from . import a_real_model, your_first_actor  # noqa: F401  (each registers its checks on import)

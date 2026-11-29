@@ -19,7 +19,8 @@ listens on **port 80**, the port Substrate sends requests to by default.
 Your agent starts as a tiny web server. `agent.py` is open in the editor. It
 already has the plumbing: a server, a helper that reads JSON, and a helper
 that sends JSON. It also has `think()`, which produces the agent's reply. For
-now `think()` only repeats the message. A real model comes later.
+now `think()` only repeats the message. A real model comes in the next
+chapter.
 
 ## Your turn
 

@@ -15,8 +15,8 @@ Templates are immutable, so version 2 of your agent gets its own template,
 `{{TEMPLATE_V2}}`. `template-v2.yaml` is open in the editor. It is your first
 template with a new name and three blanks.
 
-Before you fill them in, one fact about Substrate shapes this whole part of
-the course: **an actor cannot reach the network unless you allow it, and
+Before you fill them in, one fact about Substrate shapes this whole
+chapter: **an actor cannot reach the network unless you allow it, and
 everything it sends goes through Substrate's egress gateway.** The gateway
 is where rules are enforced. For the kind of rule you will write, the
 gateway opens the HTTPS connection to the real server itself, so the actor

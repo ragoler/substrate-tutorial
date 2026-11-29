@@ -1,5 +1,5 @@
 ---
-title: Your first actor
+title: Create an actor
 part: Basics
 summary: Create an actor from the template and talk to it.
 files: []

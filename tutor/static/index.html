@@ -27,8 +27,12 @@ limitations under the License.
 <body>
   <header class="topbar">
     <div class="brand">Agent Substrate <span>Tutorial</span></div>
-    <select id="step-select" class="step-select" aria-label="Go to step"></select>
-    <div class="progress" id="progress" aria-hidden="true"></div>
+    <button id="map-button" class="ghost" hidden title="See every chapter and your progress">Course map</button>
+    <div id="chapter-nav" class="chapter-nav" hidden>
+      <span id="chapter-title" class="chapter-title"></span>
+      <select id="step-select" class="step-select" aria-label="Go to step"></select>
+      <div class="progress" id="progress" aria-hidden="true"></div>
+    </div>
     <div class="spacer"></div>
     <button id="cluster-badge" class="badge" title="Cluster setup"></button>
     <button id="settings-button" class="ghost">Settings</button>
@@ -40,7 +44,23 @@ limitations under the License.
     <p id="signed-out-detail"></p>
   </div>
 
-  <main class="layout">
+  <section id="map" class="map" hidden>
+    <div class="map-inner">
+      <h1>Course map</h1>
+      <p class="map-intro">Each chapter is a short set of steps on one theme. Do them in order, or open the one you need.</p>
+      <p id="map-notice" class="map-notice" hidden></p>
+      <div id="map-continue" class="map-continue" hidden>
+        <div>
+          <div class="label" id="map-continue-label"></div>
+          <div class="where" id="map-continue-where"></div>
+        </div>
+        <button id="map-continue-button" class="primary"></button>
+      </div>
+      <div id="map-tracks"></div>
+    </div>
+  </section>
+
+  <main class="layout" hidden>
     <section class="lesson-pane">
       <div class="lesson-head">
         <div>

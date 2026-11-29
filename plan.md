@@ -2,10 +2,21 @@
 
 Status: **locked on 2026-11-28.** The decisions are listed in
 [section 8](#8-decisions). One was left open on purpose: how to present the
-topics that cannot be done from the page. Nothing in this plan is
-implemented yet.
+topics that cannot be done from the page.
 
-## 1. Where we are
+Progress:
+
+- The state before this plan is tagged `v0.1.0`.
+- Phase 2 is done: the course file, per-chapter progress and checks, the
+  split into "Your first actor" and "A real model", the course map, and the
+  chapter fields with a tutor reference per chapter.
+- Phase 1 is open. See [section 7](#7-phases).
+- Phases 3 to 6 have not started.
+
+## 1. Where we started
+
+This section describes the tutorial at `v0.1.0`, before any of this plan was
+built.
 
 The tutorial has one chapter, `lessons/beginner`: 14 steps and a closing
 summary page, about an hour and a half to two hours. The learner builds a

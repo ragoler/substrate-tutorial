@@ -1,0 +1,28 @@
+title: A real model
+summary: Connect the agent to Gemini, open one door in the network, and keep the credential out of the agent's reach.
+level: beginner
+minutes: 40
+# The chapter whose end state this one begins with.
+starts_from: your-first-actor
+needs:
+  model: true
+since: "1.0"
+verified: "1.0.1"
+revision: 1
+uses:
+  - kubectl ate create egress-policy
+  - kubectl ate get egress-policy
+  - kubectl ate delete egress-policy
+  - ActorTemplate.containers.env
+  - ActorTemplate.containers.volumeMounts
+  - ActorTemplate.volumes.systemInfo.dataSources.trustBundle
+  - EgressPolicy.rules.https.hostnames
+  - EgressPolicy.rules.https.effects.replaceHeaders
+  - k8s-credential-provider-namespace-policy
+steps:
+  - 01-a-real-model
+  - 02-denied-by-default
+  - 03-egress-policy
+  - 04-inject-the-key
+  # A closing page. It has no check, so it is not counted as a step.
+  - 05-what-you-learned

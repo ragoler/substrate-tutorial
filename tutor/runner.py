@@ -101,7 +101,8 @@ def parse(text: str) -> Command:
     if program in ("ls", "cat"):
         return _read_only(display, argv)
     raise CommandError(
-        f"{program} is not available here. The console runs kubectl, docker, curl, python3 agent.py, ls, and cat."
+        f"{program} is not available here. The console runs kubectl, docker, curl, python3 agent.py, "
+        "python3 frontdoor.py, ls, and cat."
     )
 
 
@@ -170,8 +171,14 @@ def _curl(display: str, argv: list[str]) -> Command:
 
 
 def _python(display: str, argv: list[str]) -> Command:
+    if argv[1:] == ["frontdoor.py"]:
+        # The learner's front door. It runs kubectl itself, with the environment every console command gets.
+        port = config.FRONT_DOOR_PORT
+        return Command(display, [sys.executable, "-u", "frontdoor.py"], background=True, env={"PORT": str(port)}, port=port)
     if argv[1:] != ["agent.py"]:
-        raise CommandError("Only python3 agent.py is available here. It runs your agent on this machine.")
+        raise CommandError(
+            "Only python3 agent.py and python3 frontdoor.py are available here. They run your programs on this machine."
+        )
     settings = config.Settings.load()
     port = config.local_agent_port(settings)
     env = {"PORT": str(port), "HOST": "127.0.0.1"}
@@ -316,7 +323,8 @@ class Job:
     async def stop(self) -> None:
         if not self._process or not self.running:
             return
-        for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 3.0)):
+        # A program that tidies up on the way out, such as the learner's front door, gets time to finish.
+        for sig, grace in ((signal.SIGTERM, 15.0), (signal.SIGKILL, 3.0)):
             try:
                 os.killpg(self._process.pid, sig)
             except ProcessLookupError:

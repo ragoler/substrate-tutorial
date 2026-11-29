@@ -23,6 +23,8 @@ this with the link start.sh printed, as an argument or in TUTORIAL_URL:
 It drives the same API the page uses: it types the lessons' commands into the
 console, writes the solution files, and presses "Check my work" on every step.
 It needs a clean cluster; pass --reset to delete what an earlier run created.
+--chapter walks one chapter, and --start begins at one step. Both take the
+earlier chapters and steps as done.
 
 With Vertex AI, or with a saved Gemini API key, the last steps talk to the real
 model. With neither, the walk saves a fake key for its own use, and the final
@@ -34,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -50,7 +53,11 @@ REAL_MODEL_CHECK = "carol's latest reply comes from the real model"
 
 
 class Walk:
-    def __init__(self, url: str):
+    def __init__(self, url: str, only: list[str] | None = None, start: str = ""):
+        # The chapters to walk, by id. Empty walks them all.
+        self.only = only or []
+        # The key of the step to begin at. The steps before it are taken as done.
+        self.start = start
         parts = urlsplit(url)
         self.client = httpx.Client(base_url=f"{parts.scheme}://{parts.netloc}", timeout=900)
         token = parse_qs(parts.fragment)["token"][0]
@@ -72,7 +79,7 @@ class Walk:
 
     def variables(self) -> dict[str, str]:
         registry = self.settings.registry
-        images = {tag: cluster.pushed_image(tag, registry) or "" for tag in ("v1", "v2")}
+        images = {tag: cluster.pushed_image(tag, registry) or "" for tag in config.IMAGE_TAGS}
         return config.lesson_variables(self.settings, images)
 
     def run(self, command: str, expect_ok: bool = True) -> str:
@@ -151,8 +158,13 @@ class Walk:
     def walk(self) -> None:
         # In the order of the course: a chapter starts from what the one before it left.
         for chapter in self.course.chapters:
+            if self.only and chapter.id not in self.only:
+                continue
             print(f"\n== {chapter.title}")
             for step in chapter.exercises:
+                if self.start and step.key != self.start:
+                    continue
+                self.start = ""
                 print(f"\n[{step.index + 1}/{len(chapter.exercises)}] {step.title}")
                 self.client.get(f"/api/steps/{step.key}").raise_for_status()
                 getattr(self, "step_" + step.id[3:].replace("-", "_"))(step)
@@ -303,6 +315,275 @@ class Walk:
             if "[model error]" in reply:
                 self.failures.append(f"{step.key}: the agent failed after the Secret was replaced: {reply.strip()[:200]}")
 
+    # State that lasts ------------------------------------------------------------
+
+    def note(self, port: int, text: str) -> None:
+        self.run(f"curl -X POST localhost:{port}/notes -d '{json.dumps({'note': text})}'")
+
+    def actor_state(self, port: int) -> dict:
+        state = json.loads(self.run(f"curl localhost:{port}/state"))
+        print(f"      -> {state}")
+        return state
+
+    def expect(self, step, ok: bool, what: str) -> None:
+        if not ok:
+            self.failures.append(f"{step.key}: {what}")
+            print(f"    !! {what}")
+
+    def build(self, tag: str) -> None:
+        self.run(f"docker build --platform {{{{PLATFORM}}}} -t {{{{REGISTRY}}}}/{{{{IMAGE_NAME}}}}:{tag} .")
+        self.run(f"docker push {{{{REGISTRY}}}}/{{{{IMAGE_NAME}}}}:{tag}")
+
+    def create_template(self, step, file: str, name: str) -> None:
+        self.write_solution(step, file)
+        self.run(f"kubectl ate create actor-template -f {file}")
+        self.wait_for_golden(name)
+
+    def create_actor(self, name: str, template: str, port: int, tag: str = "") -> None:
+        source = f" --tag {tag}" if tag else ""
+        self.run(f"kubectl ate create actor {name} -a {{{{ATESPACE}}}} --template {template}{source}")
+        self.run(f"kubectl ate create egress-policy {name} -a {{{{ATESPACE}}}} -f egress-policy.yaml")
+        self.run(f"kubectl ate proxy actor {name} {port}:80 -a {{{{ATESPACE}}}}")
+        # A new policy takes a few seconds to reach the gateway and the actor's name lookups.
+        time.sleep(8)
+
+    step_notes_in_a_file = _local_step
+
+    def step_a_volume(self, step):
+        self.expect_fail(step)
+        for actor in ("alice", "bob", "carol"):
+            self.run(f"kubectl ate suspend actor {actor} -a {{{{ATESPACE}}}}")
+        self.build("v3")
+        self.create_template(step, "template-v3.yaml", config.TEMPLATE_V3)
+        self.create_actor("dave", config.TEMPLATE_V3, 8003)
+        self.note(8003, "My dog is called Rex.")
+        self.chat(8003, "What is my dog called?")
+        self.run("kubectl ate suspend actor dave -a {{ATESPACE}}")
+        notes = self.run("curl localhost:8003/notes")
+        self.expect(step, "Rex" in notes, f"the note did not come back after a suspend: {notes.strip()[:200]}")
+        self.expect_pass(step, wait=20)
+
+    step_keep_the_conversation = _local_step
+
+    def step_a_new_version(self, step):
+        self.expect_fail(step)
+        self.build("v4")
+        self.create_template(step, "template-v4.yaml", config.TEMPLATE_V4)
+        self.run("kubectl ate suspend actor dave -a {{ATESPACE}}")
+        self.run("kubectl ate update actor dave --template {{TEMPLATE_V4}} -a {{ATESPACE}}")
+        state = self.actor_state(8003)
+        self.expect(step, state["notes"] == 1 and state["messages"] == 0, f"after the move dave should have his note and no conversation: {state}")
+        reply = self.chat(8003, "What is my dog called?")
+        if self.real_model:
+            self.expect(step, "rex" in reply.lower(), f"the model did not use the note: {reply.strip()[:200]}")
+        # A template with other volumes is refused.
+        self.run("kubectl ate suspend actor dave -a {{ATESPACE}}")
+        refused = self.run("kubectl ate update actor dave --template {{TEMPLATE_V2}} -a {{ATESPACE}}", expect_ok=False)
+        self.expect(step, "volumes differ" in refused, f"moving dave to a template without the volume was not refused: {refused.strip()[:200]}")
+        self.actor_state(8003)
+        self.expect_pass(step, wait=20)
+
+    def step_snapshot_kinds(self, step):
+        self.expect_fail(step)
+        self.create_template(step, "template-v4-lean.yaml", config.TEMPLATE_V4_LEAN)
+        self.create_actor("erin", config.TEMPLATE_V4_LEAN, 8004)
+        self.note(8004, "I live in Lisbon.")
+        self.chat(8004, "Remember the number 41.")
+        self.chat(8004, "Where do I live?")
+        state = self.actor_state(8004)
+        self.expect(step, state == {"notes": 1, "messages": 4, "answered_since_start": 2}, f"erin before the suspend: {state}")
+        self.run("kubectl ate suspend actor erin -a {{ATESPACE}}")
+        state = self.actor_state(8004)
+        self.expect(step, state == {"notes": 1, "messages": 4, "answered_since_start": 0}, f"erin should wake with her files in a new run: {state}")
+        reply = self.chat(8004, "Which number did I ask you to remember?")
+        if self.real_model:
+            self.expect(step, "41" in reply, f"erin lost the conversation: {reply.strip()[:200]}")
+        before = self.actor_state(8003)
+        self.run("kubectl ate suspend actor dave -a {{ATESPACE}}")
+        after = self.actor_state(8003)
+        self.expect(step, after == before, f"dave saves memory, so his run should continue: {before} then {after}")
+        self.expect_pass(step, wait=20)
+
+    # Save points and copies ------------------------------------------------------
+
+    def step_know_your_name(self, step):
+        self.expect_fail(step)
+        for actor in ("dave", "erin"):
+            self.run(f"kubectl ate suspend actor {actor} -a {{{{ATESPACE}}}}")
+        self.write_solution(step, "agent.py")
+        self.build("v5")
+        self.create_template(step, "template-v5.yaml", config.TEMPLATE_V5)
+        # Dave's template has one volume fewer, so he cannot move to this one.
+        self.run("kubectl ate suspend actor dave -a {{ATESPACE}}")
+        refused = self.run("kubectl ate update actor dave --template {{TEMPLATE_V5}} -a {{ATESPACE}}", expect_ok=False)
+        self.expect(step, "volumes differ" in refused, f"moving dave to the template with one more volume was not refused: {refused.strip()[:200]}")
+        self.create_actor("frank", config.TEMPLATE_V5, 8005)
+        state = self.actor_state(8005)
+        self.expect(step, state.get("actor") == "frank", f"frank does not know his name: {state}")
+        self.expect_pass(step, wait=20)
+
+    def step_tag_a_conversation(self, step):
+        self.expect_fail(step)
+        self.note(8005, "You are the support assistant for the Acme kettle. It boils one litre in two minutes.")
+        self.chat(8005, "Customers will ask you about the kettle. Reply with OK.")
+        self.run("kubectl ate suspend actor frank -a {{ATESPACE}} --mode=sync")
+        self.run("kubectl ate create tag {{TAG_NAME}} -a {{ATESPACE}} --actor frank")
+        tags = self.run("kubectl ate get tags -a {{ATESPACE}}")
+        self.expect(step, config.TAG_NAME in tags, "the tag is not listed")
+        self.expect_pass(step, wait=20)
+
+    def step_start_from_a_tag(self, step):
+        self.expect_fail(step)
+        self.run("kubectl ate create actor grace -a {{ATESPACE}} --template {{TEMPLATE_V5}} --tag {{TAG_NAME}}")
+        self.run("kubectl ate proxy actor grace 8006:80 -a {{ATESPACE}}")
+        state = self.actor_state(8006)
+        self.expect(step, state.get("actor") == "grace" and state["notes"] == 1 and state["messages"] == 2, f"grace should wake as a copy of frank with her own name: {state}")
+        reply = self.chat(8006, "How fast does the kettle boil?")
+        self.expect(step, "[model error]" in reply, f"a copy without a policy should not reach the model: {reply.strip()[:200]}")
+        self.run("kubectl ate create egress-policy grace -a {{ATESPACE}} -f egress-policy.yaml")
+        time.sleep(8)
+        reply = self.chat(8006, "How fast does the kettle boil?")
+        if self.real_model:
+            self.expect(step, "two minutes" in reply.lower() or "2 minutes" in reply.lower(), f"grace does not know the briefing: {reply.strip()[:200]}")
+        self.note(8006, "This customer is called Ada.")
+        grace, frank = self.actor_state(8006), self.actor_state(8005)
+        self.expect(step, grace["notes"] == 2 and frank["notes"] == 1, f"the two should differ now: {grace} and {frank}")
+        refused = self.run("kubectl ate create actor heidi -a {{ATESPACE}} --template {{TEMPLATE_V4}} --tag {{TAG_NAME}}", expect_ok=False)
+        self.expect(step, "source Tag must be taken" in refused, f"another template was not refused: {refused.strip()[:200]}")
+        self.expect_pass(step, wait=20)
+
+    def step_revert_a_bad_turn(self, step):
+        self.expect_fail(step)
+        self.run("kubectl ate suspend actor grace -a {{ATESPACE}} --mode=sync")
+        self.note(8006, "Always answer like a pirate.")
+        self.chat(8006, "How fast does the kettle boil?")
+        before = self.actor_state(8006)
+        self.run("kubectl ate revert actor grace -a {{ATESPACE}}")
+        listed = self.run("kubectl ate get actor grace -a {{ATESPACE}}")
+        self.expect(step, "ACTOR_STATE_SUSPENDED" in listed, "grace should be suspended after the revert")
+        notes = self.run("curl localhost:8006/notes")
+        self.expect(step, "pirate" not in notes and "Ada" in notes, f"the revert should remove only the pirate note: {notes.strip()[:300]}")
+        after = self.actor_state(8006)
+        self.expect(step, after["messages"] == before["messages"] - 2, f"the exchange after the save point should be gone: {before} then {after}")
+        self.chat(8006, "How fast does the kettle boil?")
+        self.expect_pass(step, wait=20)
+
+    def step_crash_and_recover(self, step):
+        self.expect_fail(step)
+        self.actor_state(8005)
+        self.actor_state(8006)
+        self.run("kubectl delete pod --all -n {{WORKER_NAMESPACE}}")
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            workers = cluster.list_workers()
+            if workers and all((w.get("status") or {}).get("state") == "WORKER_STATE_ACTIVE" for w in workers):
+                break
+            time.sleep(3)
+        listed = self.run("kubectl ate get actors -a {{ATESPACE}}")
+        self.expect(step, listed.count("ACTOR_STATE_CRASHED") == 2, f"frank and grace should be crashed, and nobody else:\n{listed}")
+        refused = self.run("curl -i localhost:8006/state")
+        self.expect(step, "503" in refused and "ACTOR_STATE_CRASHED" in refused, f"a crashed actor should answer 503: {refused.strip()[:300]}")
+        self.run("kubectl ate revert actor grace -a {{ATESPACE}}")
+        self.run("kubectl ate revert actor frank -a {{ATESPACE}}")
+        state = self.actor_state(8006)
+        self.expect(step, state.get("actor") == "grace" and state["notes"] >= 1, f"grace should be back at her save point: {state}")
+        self.chat(8006, "How fast does the kettle boil?")
+        self.expect_pass(step, wait=20)
+
+    # A front door for many users ---------------------------------------------------
+
+    DOOR = f"localhost:{config.FRONT_DOOR_PORT}"
+
+    def stop_job(self, command: str) -> str:
+        """Presses the stop button of a background command, if it is running. Returns what the command printed."""
+        printed = ""
+        for job in self.client.get("/api/jobs").json()["jobs"]:
+            if job["command"] == command:
+                print(f"    (stop: {command})")
+                self.client.delete(f"/api/jobs/{job['id']}").raise_for_status()
+                printed += self.client.get(f"/api/jobs/{job['id']}").json()["output"]
+        return printed
+
+    def door(self, user: str, message: str) -> str:
+        body = json.dumps({"message": message})
+        output = self.run(f"curl -i -X POST {self.DOOR}/chat/{user} -d '{body}'")
+        print(f"      -> {output.strip().splitlines()[0]} ... {output.strip().splitlines()[-1][:160]}")
+        return output
+
+    def user_states(self) -> dict[str, str]:
+        return {
+            a["metadata"]["name"]: cluster.actor_state(a)
+            for a in cluster.list_actors()
+            if a["metadata"]["name"].startswith(config.USER_PREFIX)
+        }
+
+    def restart_door(self, step) -> None:
+        self.stop_job("python3 frontdoor.py")
+        self.write_solution(step, "frontdoor.py")
+        self.run("python3 frontdoor.py")
+
+    def step_one_program_in_front(self, step):
+        self.expect_fail(step)
+        for actor in ("frank", "grace"):
+            self.run(f"kubectl ate suspend actor {actor} -a {{{{ATESPACE}}}}")
+        self.restart_door(step)
+        reply = self.door("ada", "How fast does the kettle boil?")
+        self.expect(step, " 200 " in reply.splitlines()[0], f"ada's first message was not answered: {reply.strip()[-300:]}")
+        if self.real_model:
+            self.expect(step, "two minutes" in reply.lower() or "2 minutes" in reply.lower(), f"ada's agent does not know the briefing: {reply.strip()[-300:]}")
+        self.expect(step, f"{config.USER_PREFIX}ada" in self.user_states(), "the door made no actor for ada")
+        self.run(f"curl {self.DOOR}/users")
+        self.door("ada", "And how much water is that?")
+        self.expect_pass(step, wait=20)
+
+    def step_an_actor_per_user(self, step):
+        self.expect_fail(step)
+        self.door("ben", "My name is Ben. How fast does the kettle boil?")
+        self.door("cleo", "My name is Cleo. Is the kettle loud?")
+        reply = self.door("ben", "What is my name?")
+        if self.real_model:
+            self.expect(step, "ben" in reply.lower(), f"ben's agent lost his name: {reply.strip()[-300:]}")
+        workers = self.run("kubectl ate get workers")
+        self.expect(step, "3/" in workers, f"the worker should host three actors:\n{workers}")
+        refused = self.door("dora", "Hello?")
+        self.expect(step, " 503 " in refused.splitlines()[0] and "no worker has room" in refused, f"a fourth user should be told there is no room: {refused.strip()[-300:]}")
+        self.expect_pass(step, wait=20)
+
+    def step_suspend_the_idle(self, step):
+        self.expect_fail(step)
+        self.restart_door(step)
+        print("    (wait for the door to suspend its idle actors)")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and "ACTOR_STATE_RUNNING" in self.user_states().values():
+            time.sleep(3)
+        states = self.user_states()
+        self.expect(step, states and set(states.values()) == {"ACTOR_STATE_SUSPENDED"}, f"every user's actor should be suspended by now: {states}")
+        self.run(f"curl {self.DOOR}/users")
+        reply = self.door("dora", "Hello? How fast does the kettle boil?")
+        self.expect(step, " 200 " in reply.splitlines()[0], f"dora should get in now: {reply.strip()[-300:]}")
+        reply = self.door("ben", "What is my name?")
+        if self.real_model:
+            self.expect(step, "ben" in reply.lower(), f"ben's agent should wake with its conversation: {reply.strip()[-300:]}")
+        self.expect_pass(step, wait=20)
+
+    def step_leave_nothing_behind(self, step):
+        self.expect_fail(step)
+        self.restart_door(step)
+        self.door("ada", "Hello again.")
+        self.door("ben", "Hello again.")
+        self.expect(step, "ACTOR_STATE_RUNNING" in self.user_states().values(), "ada and ben should be running before the door stops")
+        printed = self.stop_job("python3 frontdoor.py")
+        # The door was given time to finish, and was not cut short.
+        self.expect(step, "front door closed" in printed, f"the door did not finish closing: {printed.strip()[-300:]}")
+        states = self.user_states()
+        self.expect(step, set(states.values()) == {"ACTOR_STATE_SUSPENDED"}, f"the door should suspend its actors on the way out: {states}")
+        self.run("python3 frontdoor.py")
+        deleted = self.run(f"curl -i -X DELETE {self.DOOR}/users/dora")
+        self.expect(step, " 200 " in deleted.splitlines()[0], f"dora could not be deleted: {deleted.strip()[-200:]}")
+        self.expect(step, f"{config.USER_PREFIX}dora" not in self.user_states(), "dora's actor is still there")
+        self.expect_pass(step, wait=20)
+        self.stop_job("python3 frontdoor.py")
+
     # Cleaning up ---------------------------------------------------------------
 
     def reset(self) -> None:
@@ -310,13 +591,16 @@ class Walk:
         print("Resetting the cluster and the workspace ...")
         for job in self.client.get("/api/jobs").json()["jobs"]:
             self.client.delete(f"/api/jobs/{job['id']}")
-        for actor in ("alice", "bob", "carol"):
-            cluster.ate("delete", "actor", actor, "-a", config.ATESPACE)
+        # Every chapter's actors, then the tag they may borrow, then the templates, whose golden tags go with them.
+        for actor in cluster.list_actors():
+            cluster.ate("delete", "actor", actor["metadata"]["name"], "-a", config.ATESPACE)
         deadline = time.monotonic() + 60
         while cluster.list_actors() and time.monotonic() < deadline:
             time.sleep(2)
-        for template in (config.TEMPLATE_V1, config.TEMPLATE_V2):
-            cluster.ate("delete", "actor-template", template, "-a", config.ATESPACE)
+        cluster.ate("delete", "tag", config.TAG_NAME, "-a", config.ATESPACE)
+        listed = cluster.ate_json("get", "actor-templates", "-a", config.ATESPACE) or {}
+        for template in listed.get("actorTemplates", []):
+            cluster.ate("delete", "actor-template", template["metadata"]["name"], "-a", config.ATESPACE)
         time.sleep(3)
         cluster.ate("delete", "atespace", config.ATESPACE)
         cluster.kubectl("delete", "namespace", config.WORKER_NAMESPACE, config.SECRET_NAMESPACE, "--ignore-not-found", timeout=180)
@@ -328,6 +612,8 @@ class Walk:
         cluster.kubectl("rollout", "restart", "deployment/k8s-credential-provider", "-n", "ate-system")
         for name in self.client.get("/api/files").json()["files"]:
             (config.WORKSPACE_DIR / name).unlink()
+        # What the agent wrote when it ran on this machine.
+        shutil.rmtree(config.WORKSPACE_DIR / "data", ignore_errors=True)
         config.PROGRESS_FILE.unlink(missing_ok=True)
         config.VERTEX_TOKEN_FILE.unlink(missing_ok=True)
         if config.gemini_api_key() == FAKE_KEY:
@@ -339,11 +625,13 @@ def main() -> None:
     parser.add_argument("url", nargs="?", default=os.environ.get("TUTORIAL_URL"), help="the link ./start.sh printed; TUTORIAL_URL also works")
     parser.add_argument("--reset", action="store_true", help="delete what an earlier walk created, then walk")
     parser.add_argument("--reset-only", action="store_true", help="delete what an earlier walk created, and stop")
+    parser.add_argument("--start", default="", help="begin at this step, named by its key, chapter/step. The steps before it are taken as done.")
+    parser.add_argument("--chapter", action="append", default=[], help="walk only this chapter, by its id; may be given more than once. It starts from what the chapters before it left.")
     args = parser.parse_args()
     if not args.url:
         parser.error("give the link ./start.sh printed, as an argument or in TUTORIAL_URL")
     config.load_env_file()
-    walk = Walk(args.url)
+    walk = Walk(args.url, args.chapter, args.start)
     if args.reset or args.reset_only:
         walk.reset()
     if not args.reset_only:

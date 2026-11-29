@@ -1,0 +1,29 @@
+title: A front door for many users
+summary: Write a Python service that creates an actor per user and suspends the idle ones.
+level: advanced
+minutes: 45
+# The chapter whose end state this one begins with.
+starts_from: save-points-and-copies
+needs:
+  model: true
+since: "1.0"
+verified: "1.0.1"
+revision: 1
+uses:
+  - kubectl ate get actor
+  - kubectl ate get actors -o json
+  - kubectl ate create actor --tag
+  - kubectl ate create egress-policy
+  - kubectl ate proxy actor
+  - kubectl ate suspend actor
+  - kubectl ate suspend actor --mode=sync
+  - kubectl ate delete actor
+  - kubectl ate get workers
+  - request parking
+steps:
+  - 01-one-program-in-front
+  - 02-an-actor-per-user
+  - 03-suspend-the-idle
+  - 04-leave-nothing-behind
+  # A closing page. It has no check, so it is not counted as a step.
+  - 05-what-you-learned

@@ -83,4 +83,11 @@ def run(name: str, settings: Settings) -> Results:
 
 
 def _load() -> None:
-    from . import a_real_model, your_first_actor  # noqa: F401  (each registers its checks on import)
+    # Each module registers its checks on import.
+    from . import (  # noqa: F401
+        a_front_door,
+        a_real_model,
+        save_points_and_copies,
+        state_that_lasts,
+        your_first_actor,
+    )

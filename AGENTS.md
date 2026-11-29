@@ -108,9 +108,15 @@ Do these before you say the work is done:
 
 - The tutorial that the person has running serves the page's files from this
   directory. A change to them reaches their open page at once.
-- `tests/e2e/walk.py` needs a real cluster. With `--reset` it deletes the
-  chapter's actors, templates, namespaces, the files in `workspace/`, and
-  the progress file. Run it only when you are asked to.
+- `tests/e2e/walk.py` needs a real cluster. `--chapter ID` walks one
+  chapter, and `--start CHAPTER/STEP` begins at one step. Both take what
+  comes before as done. With `--reset` the walk first deletes every actor
+  and template in the course's atespace, the course's tag, its namespaces,
+  the files in `workspace/`, and the progress file. Run it only when you are
+  asked to.
+- A check that runs the learner's program gives it a stand-in for what it
+  talks to: a stand-in model for `agent.py`, a stand-in `kubectl` for
+  `frontdoor.py`. Such a check must never reach a real actor.
 
 ## Security considerations
 

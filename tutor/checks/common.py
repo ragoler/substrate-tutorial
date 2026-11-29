@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import cluster, config, workspace
+from .. import cluster, config, modelaccess, workspace
 from ..config import Settings
 from ..localapp import ActorProxy, LocalAgent, LocalAgentError
 from . import Results
@@ -160,3 +162,147 @@ def expect_pushed(results: Results, settings: Settings, tag: str) -> str | None:
         f"Push it with: docker push {reference}",
     )
     return image
+
+
+class FakeModel:
+    """A stand-in for the Gemini API that records what the agent sends."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                try:
+                    body = json.loads(raw)
+                except json.JSONDecodeError:
+                    body = None
+                fake.requests.append({"headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+                if isinstance(body, dict) and "please fail" in json.dumps(body):
+                    self._send(500, {"error": {"message": "the fake model was asked to fail"}})
+                    return
+                reply = f"fake reply {len(fake.requests)}"
+                self._send(200, {"candidates": [{"content": {"role": "model", "parts": [{"text": reply}]}}]})
+
+            def _send(self, status: int, payload: dict) -> None:
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/v1beta/models/fake:generateContent"
+
+    def __enter__(self) -> "FakeModel":
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def texts(contents: object) -> list[tuple[str, str]]:
+    """Flattens Gemini `contents` into (role, text) pairs."""
+    pairs = []
+    for content in contents if isinstance(contents, list) else []:
+        parts = content.get("parts") if isinstance(content, dict) else None
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)) if isinstance(parts, list) else ""
+        pairs.append((content.get("role", "") if isinstance(content, dict) else "", text))
+    return pairs
+
+
+def trust_bundle_path(template: dict) -> str | None:
+    """Where the container sees the projected trust bundle file, if it is set up."""
+    mounts = {m.get("name"): m.get("mountPath") for m in first_container(template).get("volumeMounts") or []}
+    for volume in template.get("volumes") or []:
+        for source in (volume.get("systemInfo") or {}).get("dataSources") or []:
+            bundle = source.get("trustBundle") or {}
+            if "egress-mitm.ate.dev" in (bundle.get("names") or []) and volume.get("name") in mounts:
+                return f"{mounts[volume['name']].rstrip('/')}/{bundle.get('path', '')}"
+    return None
+
+
+def model_rule(policy: dict | None, host: str) -> dict | None:
+    """The https rule that allows the model's host, if the policy has one."""
+    for rule in (policy or {}).get("rules") or []:
+        https = rule.get("https") or {}
+        if host in (https.get("hostnames") or []):
+            return https
+    return None
+
+
+def actor_request(name: str, path: str) -> tuple[int, object]:
+    """Sends one GET to a running actor through a temporary proxy. Status 0 means the proxy did not open."""
+    try:
+        with ActorProxy(name) as proxy:
+            return proxy.request("GET", path)
+    except LocalAgentError as err:
+        return 0, str(err)
+
+
+def expect_actor(results: Results, name: str, templates: tuple[str, ...], create: str) -> dict | None:
+    """Expects an actor made from one of the templates. Returns it, or nothing when later tests cannot run."""
+    actor = cluster.get_actor(name)
+    if not results.expect(f"Actor {name} exists", actor, f"Create it with: {create}"):
+        return None
+    template = (actor.get("actorTemplate") or {}).get("name", "")
+    wanted = " or ".join(templates)
+    if not results.expect(f"{name} uses template {wanted}", template in templates, f"It uses {template or 'no template'}."):
+        return None
+    return actor
+
+
+def expect_egress_policy(results: Results, name: str, settings: Settings) -> bool:
+    """Expects the actor to have an egress policy that lets it reach the model."""
+    host = modelaccess.resolve(settings).host
+    return results.expect(
+        f"{name} has an egress policy that allows {host}",
+        model_rule(cluster.get_egress_policy(name), host),
+        "A policy belongs to one actor, so a new actor has none. Give it yours with: "
+        f"kubectl ate create egress-policy {name} -a {config.ATESPACE} -f egress-policy.yaml",
+    )
+
+
+def data_volume_mount(template: dict) -> str | None:
+    """Where the container sees its durable directory, if the template has one mounted."""
+    mounts = {m.get("name"): m.get("mountPath") for m in first_container(template).get("volumeMounts") or []}
+    for volume in template.get("volumes") or []:
+        if "durableDir" in volume and volume.get("name") in mounts:
+            return mounts[volume["name"]]
+    return None
+
+
+def expect_data_volume(results: Results, template: dict) -> None:
+    """Expects a durable directory mounted at DATA_MOUNT, with DATA_DIR pointing at it."""
+    mount = data_volume_mount(template)
+    results.expect(
+        f"The template has a durableDir volume mounted at {config.DATA_MOUNT}",
+        mount and mount.rstrip("/") == config.DATA_MOUNT,
+        f"Found {'a durable directory mounted at ' + mount if mount else 'no durableDir volume that the container mounts'}. "
+        "A volume needs an entry under volumes and a mount with the same name under volumeMounts.",
+    )
+    env = {e.get("name"): e.get("value") for e in first_container(template).get("env") or []}
+    results.expect(
+        f"DATA_DIR is {config.DATA_MOUNT}, so the agent writes to the volume",
+        (env.get("DATA_DIR") or "").rstrip("/") == config.DATA_MOUNT,
+        f"DATA_DIR is {env.get('DATA_DIR')!r}.",
+    )
+
+
+def actor_name_file(template: dict) -> str | None:
+    """Where the container finds the file with the actor's own name, if the template asks for one."""
+    mounts = {m.get("name"): m.get("mountPath") for m in first_container(template).get("volumeMounts") or []}
+    for volume in template.get("volumes") or []:
+        for source in (volume.get("systemInfo") or {}).get("dataSources") or []:
+            for item in (source.get("actorMetadata") or {}).get("items") or []:
+                if item.get("field") == "ACTOR_METADATA_FIELD_NAME" and volume.get("name") in mounts:
+                    return f"{mounts[volume['name']].rstrip('/')}/{item.get('path', '')}"
+    return None

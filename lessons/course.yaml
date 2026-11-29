@@ -9,13 +9,9 @@ tracks:
     chapters:
       - your-first-actor
       - a-real-model
-    planned:
-      - title: State that lasts
-        summary: Keep notes in a file, see what each kind of snapshot keeps, and move an actor to a new version without losing its data.
-      - title: Save points and copies
-        summary: Tag a conversation, start new users from it, revert a bad turn, and recover a crashed actor.
-      - title: A front door for many users
-        summary: Write a Python service that creates an actor per user and suspends the idle ones.
+      - state-that-lasts
+      - save-points-and-copies
+      - a-front-door
   - id: operate
     title: Operate
     summary: Keep agents running well as more people use them.

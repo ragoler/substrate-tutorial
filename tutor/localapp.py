@@ -17,8 +17,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import random
+import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -40,6 +44,24 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _free_ports(count: int) -> int:
+    """Returns the first of `count` neighbouring ports that are all free right now.
+
+    They come from below the range the system hands out by itself, so no
+    other program is given one of them a moment later.
+    """
+    for _ in range(50):
+        first = random.randrange(20000, 30000)
+        try:
+            for port in range(first, first + count):
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", port))
+            return first
+        except OSError:
+            continue
+    raise LocalAgentError("Could not find free ports on this machine for the check.")
 
 
 class LocalAgent:
@@ -164,4 +186,251 @@ class ActorProxy:
                 self._process.kill()
 
     def request(self, method: str, path: str, body: Any = None, timeout: float = 40) -> tuple[int, Any]:
+        return http_request(f"http://127.0.0.1:{self.port}{path}", method, body, timeout)
+
+
+# What stands in for kubectl when a check runs the learner's front door. It keeps
+# its actors in a file, records every call, and its `proxy actor` answers chat
+# requests itself, so the door can be tried without a cluster.
+_FAKE_KUBECTL = r'''
+import fcntl, json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+home = os.environ["FAKE_KUBECTL_DIR"]
+state_file = os.path.join(home, "actors.json")
+args = sys.argv[1:]
+with open(os.path.join(home, "calls.jsonl"), "a") as log:
+    log.write(json.dumps(args) + "\n")
+
+
+class Actors:
+    # The actors, read and written under a lock: several copies of this script run at once.
+    def __enter__(self):
+        self.lock = open(os.path.join(home, "lock"), "w")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            with open(state_file) as f:
+                self.actors = json.load(f)
+        except (FileNotFoundError, ValueError):
+            self.actors = {}
+        return self.actors
+
+    def __exit__(self, *exc):
+        with open(state_file + "." + str(os.getpid()), "w") as f:
+            json.dump(self.actors, f)
+        os.replace(state_file + "." + str(os.getpid()), state_file)
+        self.lock.close()
+
+
+def fail(message):
+    print("Error: " + message, file=sys.stderr)
+    sys.exit(1)
+
+
+if args[:1] != ["ate"]:
+    fail("this stand-in only knows kubectl ate")
+verb, kind, rest = (args + ["", "", ""])[1], (args + ["", "", ""])[2], args[3:]
+name = rest[0] if rest and not rest[0].startswith("-") else ""
+# A check asks for a failure through the end of the actor's name.
+refused = lambda what: name.endswith("refused" + what)
+if (verb, kind) == ("get", "actors"):
+    with Actors() as actors:
+        print(json.dumps({"actors": [{"metadata": {"name": n}, "status": {"state": s}} for n, s in sorted(actors.items())]}))
+elif (verb, kind) == ("get", "actor"):
+    with Actors() as actors:
+        if name not in actors:
+            fail("Actor not found")
+    print(name)
+elif (verb, kind) == ("create", "actor"):
+    with Actors() as actors:
+        if name in actors:
+            fail("Actor already exists")
+        if refused("actor"):
+            fail("the stand-in was asked to refuse this actor")
+        actors[name] = "ACTOR_STATE_SUSPENDED"
+elif (verb, kind) == ("create", "egress-policy"):
+    with Actors() as actors:
+        if name not in actors:
+            fail("actor not found")
+    if refused("policy"):
+        fail("the stand-in was asked to refuse this policy")
+elif (verb, kind) == ("suspend", "actor"):
+    with Actors() as actors:
+        if name not in actors:
+            fail("Actor not found")
+        actors[name] = "ACTOR_STATE_SUSPENDED"
+elif (verb, kind) == ("delete", "actor"):
+    if refused("delete"):
+        fail("the stand-in was asked to refuse this delete")
+    with Actors() as actors:
+        actors.pop(name, None)
+elif (verb, kind) == ("proxy", "actor"):
+    port = int(rest[1].split(":")[0])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            with Actors() as actors:
+                known = name in actors
+                if known:
+                    # A request through the proxy wakes the actor.
+                    actors[name] = "ACTOR_STATE_RUNNING"
+            if not known:
+                self.send_response(404)
+                self.end_headers()
+                return
+            data = json.dumps({"reply": "a reply from " + name}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+else:
+    fail("unknown command: " + " ".join(args))
+'''
+
+
+class FrontDoor:
+    """Runs the learner's frontdoor.py against a stand-in for kubectl, for the life of a with block.
+
+    The door makes, wakes, suspends, and deletes actors that exist only in a
+    file. `calls` lists the kubectl commands it ran, and `actors` the state
+    each stand-in actor is in.
+    """
+
+    def __init__(self, actors: dict[str, str] | None = None, idle_seconds: float = 1.0, startup_seconds: float = 8.0):
+        self.port = _free_port()
+        self._actors = actors or {}
+        self._idle_seconds = idle_seconds
+        self._startup_seconds = startup_seconds
+        self._process: subprocess.Popen | None = None
+        self._home = tempfile.TemporaryDirectory()
+        self._log = tempfile.TemporaryFile(mode="w+")
+
+    def __enter__(self) -> "FrontDoor":
+        home = self._home.name
+        with open(os.path.join(home, "actors.json"), "w") as file:
+            json.dump(self._actors, file)
+        with open(os.path.join(home, "kubectl.py"), "w") as file:
+            file.write(_FAKE_KUBECTL)
+        script = os.path.join(home, "kubectl")
+        with open(script, "w") as file:
+            # A shell wrapper, so a path with a space in it still starts.
+            file.write(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(home, 'kubectl.py'))} \"$@\"\n")
+        os.chmod(script, 0o755)
+        env = os.environ.copy()
+        env.update(
+            # The stand-in is the only kubectl the door can find. If it could not
+            # start, the door must fail, and never reach the real one and a real cluster.
+            PATH=home,
+            KUBECONFIG=os.path.join(home, "no-cluster"),
+            FAKE_KUBECTL_DIR=home,
+            PORT=str(self.port),
+            IDLE_SECONDS=str(self._idle_seconds),
+            # No real policy to wait for, and the door should look for idle actors often.
+            POLICY_SECONDS="0",
+            WATCH_SECONDS="0.2",
+            # Ports of the check's own: the learner's door may be running, with proxies on the usual ones.
+            FIRST_ACTOR_PORT=str(_free_ports(8)),
+        )
+        try:
+            subprocess.run([script, "ate", "get", "actors"], env=env, check=True, capture_output=True, timeout=20)
+            os.remove(os.path.join(home, "calls.jsonl"))
+        except (OSError, subprocess.SubprocessError) as err:
+            self._cleanup()
+            raise LocalAgentError(f"The check could not start its stand-in for kubectl: {err}") from err
+        self._process = subprocess.Popen(
+            [sys.executable, "-u", str(workspace.path_for("frontdoor.py"))],
+            cwd=config.WORKSPACE_DIR,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=self._log,
+            stderr=subprocess.STDOUT,
+            # A group of its own, so the stand-in proxies it starts are stopped with it.
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + self._startup_seconds
+        while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                message = f"frontdoor.py exited right away.\n{self.output()}".strip()
+                self._cleanup()
+                raise LocalAgentError(message)
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    return self
+            except OSError:
+                time.sleep(0.1)
+        message = f"frontdoor.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
+        self.stop()
+        self._cleanup()
+        raise LocalAgentError(message)
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+        self._cleanup()
+
+    def stop(self, grace: float = 5.0) -> bool:
+        """Asks the door to close, the way the console's stop button does. Returns whether it closed by itself."""
+        if not self._process or self._process.poll() is not None:
+            return True
+        closed = True
+        try:
+            os.killpg(self._process.pid, signal.SIGTERM)
+            self._process.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            closed = False
+        except ProcessLookupError:
+            pass
+        try:
+            # The door, or anything it left behind.
+            os.killpg(self._process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self._process.wait()
+        return closed
+
+    def _cleanup(self) -> None:
+        self._log.close()
+        self._home.cleanup()
+
+    def output(self) -> str:
+        self._log.flush()
+        self._log.seek(0)
+        return self._log.read()[-2000:]
+
+    @property
+    def calls(self) -> list[list[str]]:
+        """The `kubectl ate` commands the door ran, without the atespace flag, oldest first."""
+        try:
+            with open(os.path.join(self._home.name, "calls.jsonl")) as file:
+                found = [json.loads(line) for line in file if line.strip()]
+        except FileNotFoundError:
+            return []
+        return [[arg for arg in call[1:] if arg not in ("-a", config.ATESPACE)] for call in found]
+
+    def add_actor(self, name: str, state: str = "ACTOR_STATE_SUSPENDED") -> None:
+        """Makes an actor appear behind the door's back, as one made by another program would."""
+        # Under the stand-in's own lock, so a command that runs right now does not undo it.
+        with open(os.path.join(self._home.name, "lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = self.actors
+            current[name] = state
+            with open(os.path.join(self._home.name, "actors.json.added"), "w") as file:
+                json.dump(current, file)
+            os.replace(os.path.join(self._home.name, "actors.json.added"), os.path.join(self._home.name, "actors.json"))
+
+    @property
+    def actors(self) -> dict[str, str]:
+        try:
+            with open(os.path.join(self._home.name, "actors.json")) as file:
+                return json.load(file)
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def request(self, method: str, path: str, body: Any = None, timeout: float = 30) -> tuple[int, Any]:
         return http_request(f"http://127.0.0.1:{self.port}{path}", method, body, timeout)

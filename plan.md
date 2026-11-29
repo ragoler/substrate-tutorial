@@ -12,7 +12,14 @@ Progress:
   chapter fields with a tutor reference per chapter.
 - Phase 1 is half done. The repository is public. The proposal issue in
   the Substrate repository is not opened yet. See [section 7](#7-phases).
-- Phases 3 to 6 have not started.
+- Phase 4 is done, ahead of phase 3: the chapters "State that lasts", "Save
+  points and copies", and "A front door for many users" exist, and each was
+  walked end to end on a local cluster. They have not been walked on GKE.
+- Phase 3 has not started. Until it has, the chapters must be done in
+  order: there is no "Prepare this chapter", the chapters share one
+  workspace, and the walks do not run in CI. The chapters already use their
+  own actor and template names.
+- Phases 5 and 6 have not started.
 
 ## 1. Where we started
 

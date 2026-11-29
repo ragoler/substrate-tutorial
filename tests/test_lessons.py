@@ -33,7 +33,7 @@ def mode(request):
 
 
 def _variables():
-    return config.lesson_variables(_variables.settings, {"v1": "r/chat-agent@sha256:1", "v2": "r/chat-agent@sha256:2"})
+    return config.lesson_variables(_variables.settings, {tag: f"r/chat-agent@sha256:{tag[1:]}" for tag in config.IMAGE_TAGS})
 
 
 def _chapters():
@@ -43,15 +43,23 @@ def _chapters():
 def test_the_course_lists_its_chapters_in_tracks():
     course = lessons.load_course()
     assert [track.id for track in course.tracks] == ["build", "operate", "secure"]
-    assert [chapter.id for chapter in course.chapters] == ["your-first-actor", "a-real-model"]
-    assert [len(chapter.exercises) for chapter in course.chapters] == [10, 4]
-    first, model = course.chapters
+    assert [chapter.id for chapter in course.chapters] == [
+        "your-first-actor",
+        "a-real-model",
+        "state-that-lasts",
+        "save-points-and-copies",
+        "a-front-door",
+    ]
+    assert [len(chapter.exercises) for chapter in course.chapters] == [10, 4, 5, 5, 4]
+    first, model = course.chapters[:2]
     assert first.before is None and model.before is first and model.lineage == [first, model]
-    assert model.needs_model and not first.needs_model
+    # Each chapter starts from the one before it, and every one after the first needs a model.
+    assert course.chapters[-1].lineage == course.chapters
+    assert [chapter.needs_model for chapter in course.chapters] == [False, True, True, True, True]
     for chapter in course.chapters:
         assert chapter.summary and chapter.level and chapter.minutes and chapter.since and chapter.verified and chapter.uses
     # Chapters that do not exist yet are listed, so the map can show what is coming.
-    assert sum(len(track.planned) for track in course.tracks) == 7
+    assert sum(len(track.planned) for track in course.tracks) == 4
 
 
 def test_a_step_is_found_by_its_key_and_by_its_old_id():
@@ -161,7 +169,7 @@ def test_files_carry_over_between_steps():
 
 def test_files_carry_over_from_the_chapter_a_chapter_starts_from():
     course = lessons.load_course()
-    first, model = course.chapters
+    first, model = course.chapters[:2]
     # "A real model" opens agent.py and the Dockerfile as "Your first actor" left them:
     # the last version of each that the first chapter's steps hold.
     files = first.directory / "files"

@@ -114,8 +114,21 @@ look at outcomes, not at which commands were typed: the cluster's state, the
 learner's files, and how the learner's program behaves.
 
 Checks for the program run it on the learner's machine on a free port and
-send it requests. The check for the model step points the program at a
-stand-in model server, so it needs no API key.
+send it requests. The checks that involve the model point the program at a
+stand-in model server, so they need no API key. The checks that involve the
+agent's files give it a directory of their own.
+
+The learner's front door is checked the same way. It runs `kubectl ate`, so
+the check puts a stand-in for `kubectl` first on its path. The stand-in keeps
+its actors in a file, records every call, and answers chat requests itself
+in place of a proxy. The door can then be tried in full, with no cluster,
+and on ports of the check's own, so a door the learner has running is not
+disturbed.
+
+Two steps are about something that leaves no trace on the actor: a revert,
+and a crash that was repaired. For those the check reads the control plane's
+log, which has a record for every change of an actor's state. A log is
+rotated now and then, so that record goes back an hour at most.
 
 Checks never call a model. That keeps them repeatable, lets them run in
 tests, and means the course does not depend on any model provider.
@@ -206,7 +219,8 @@ why the credential lives outside the actor.
 The console is not a shell. Each line is split into arguments and started
 directly. Pipes, redirection, and variables are refused with a message that
 says so. Only these run: `kubectl`, a few `docker` subcommands, `curl` to
-localhost with a short list of options, `python3 agent.py`, `ls`, and `cat`.
+localhost with a short list of options, `python3 agent.py`,
+`python3 frontdoor.py`, `ls`, and `cat`.
 `kubectl` flags that choose another cluster are refused.
 
 These rules keep a learner on the path and stop accidents. They are not a

@@ -1,0 +1,29 @@
+title: Save points and copies
+summary: Tag a conversation, start new users from it, revert a bad turn, and recover a crashed actor.
+level: intermediate
+minutes: 45
+# The chapter whose end state this one begins with.
+starts_from: state-that-lasts
+needs:
+  model: true
+since: "1.0"
+verified: "1.0.1"
+revision: 1
+uses:
+  - kubectl ate suspend actor --mode=sync
+  - kubectl ate create tag
+  - kubectl ate get tags
+  - kubectl ate create actor --tag
+  - kubectl ate revert actor
+  - kubectl ate resume actor
+  - ActorTemplate.volumes.systemInfo.dataSources.actorMetadata
+  - ACTOR_METADATA_FIELD_NAME
+  - ACTOR_STATE_CRASHED
+steps:
+  - 01-know-your-name
+  - 02-tag-a-conversation
+  - 03-start-from-a-tag
+  - 04-revert-a-bad-turn
+  - 05-crash-and-recover
+  # A closing page. It has no check, so it is not counted as a step.
+  - 06-what-you-learned

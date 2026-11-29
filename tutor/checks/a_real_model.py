@@ -17,8 +17,6 @@
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
@@ -37,64 +35,13 @@ from .common import (
     expect_pushed,
     expect_running,
     expect_template_basics,
+    FakeModel,
     first_container,
     last_agent_text,
+    model_rule,
+    texts,
+    trust_bundle_path,
 )
-
-
-class _FakeModel:
-    """A stand-in for the Gemini API that records what the agent sends."""
-
-    def __init__(self) -> None:
-        self.requests: list[dict] = []
-        fake = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length)
-                try:
-                    body = json.loads(raw)
-                except json.JSONDecodeError:
-                    body = None
-                fake.requests.append({"headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
-                if isinstance(body, dict) and "please fail" in json.dumps(body):
-                    self._send(500, {"error": {"message": "the fake model was asked to fail"}})
-                    return
-                reply = f"fake reply {len(fake.requests)}"
-                self._send(200, {"candidates": [{"content": {"role": "model", "parts": [{"text": reply}]}}]})
-
-            def _send(self, status: int, payload: dict) -> None:
-                data = json.dumps(payload).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, *args: object) -> None:
-                pass
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/v1beta/models/fake:generateContent"
-
-    def __enter__(self) -> "_FakeModel":
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-
-
-def _texts(contents: object) -> list[tuple[str, str]]:
-    """Flattens Gemini `contents` into (role, text) pairs."""
-    pairs = []
-    for content in contents if isinstance(contents, list) else []:
-        parts = content.get("parts") if isinstance(content, dict) else None
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)) if isinstance(parts, list) else ""
-        pairs.append((content.get("role", "") if isinstance(content, dict) else "", text))
-    return pairs
 
 
 @check("a_real_model")
@@ -106,7 +53,7 @@ def a_real_model(settings: Settings) -> Results:
     header = access.header.lower()
     variable = access.credential_env
     try:
-        with _FakeModel() as model:
+        with FakeModel() as model:
             with LocalAgent(env={"MODEL_URL": model.url}) as agent:
                 status, body = agent.request("POST", "/chat", {"message": "my name is Ada"})
                 if not results.expect(
@@ -128,7 +75,7 @@ def a_real_model(settings: Settings) -> Results:
                     f"The header was {sent!r}.",
                 )
                 agent.request("POST", "/chat", {"message": "what is my name?"})
-                pairs = _texts((model.requests[-1]["body"] or {}).get("contents"))
+                pairs = texts((model.requests[-1]["body"] or {}).get("contents"))
                 results.expect(
                     "The second request carries the whole conversation: user, model, user",
                     [role for role, _ in pairs] == ["user", "model", "user"]
@@ -179,17 +126,6 @@ def a_real_model(settings: Settings) -> Results:
     return results
 
 
-def _trust_bundle_path(template: dict) -> str | None:
-    """Where the container sees the projected trust bundle file, if it is set up."""
-    mounts = {m.get("name"): m.get("mountPath") for m in first_container(template).get("volumeMounts") or []}
-    for volume in template.get("volumes") or []:
-        for source in (volume.get("systemInfo") or {}).get("dataSources") or []:
-            bundle = source.get("trustBundle") or {}
-            if "egress-mitm.ate.dev" in (bundle.get("names") or []) and volume.get("name") in mounts:
-                return f"{mounts[volume['name']].rstrip('/')}/{bundle.get('path', '')}"
-    return None
-
-
 @check("denied_by_default")
 def denied_by_default(settings: Settings) -> Results:
     results = Results()
@@ -202,7 +138,7 @@ def denied_by_default(settings: Settings) -> Results:
         return results
     image = cluster.pushed_image("v2", settings.registry or config.KIND_REGISTRY)
     expect_template_basics(results, template, config.TEMPLATE_V2, image, "v2")
-    bundle = _trust_bundle_path(template)
+    bundle = trust_bundle_path(template)
     results.expect(
         "The template mounts a trust bundle that includes egress-mitm.ate.dev",
         bundle,
@@ -242,15 +178,6 @@ def denied_by_default(settings: Settings) -> Results:
     return results
 
 
-def _model_rule(policy: dict | None, host: str) -> dict | None:
-    """The https rule that allows the model's host, if the policy has one."""
-    for rule in (policy or {}).get("rules") or []:
-        https = rule.get("https") or {}
-        if host in (https.get("hostnames") or []):
-            return https
-    return None
-
-
 def _carol_last_reply(results: Results) -> str | None:
     actor = cluster.get_actor("carol")
     if not results.expect("Actor carol exists", actor, "Go back one step and create it."):
@@ -276,7 +203,7 @@ def egress_policy(settings: Settings) -> Results:
     host = modelaccess.resolve(settings).host
     if not results.expect(
         f"The policy has an https rule for {host}",
-        _model_rule(policy, host),
+        model_rule(policy, host),
         f"Found rules {json.dumps(policy.get('rules'))[:300]}.",
     ):
         return results
@@ -319,7 +246,7 @@ def inject_the_key(settings: Settings) -> Results:
         "Apply credential-grant.yaml, then restart the provider so it loads the change.",
     )
     access = modelaccess.resolve(settings)
-    rule = _model_rule(cluster.get_egress_policy("carol"), access.host)
+    rule = model_rule(cluster.get_egress_policy("carol"), access.host)
     replacements = ((rule or {}).get("effects") or {}).get("replaceHeaders") or []
     wanted = f"header {access.header}" + (f", prefix {access.header_prefix!r}" if access.header_prefix else "")
     results.expect(

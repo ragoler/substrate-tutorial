@@ -72,12 +72,31 @@ POOL_LABEL_VALUE = "chat-agent"
 IMAGE_NAME = "chat-agent"
 TEMPLATE_V1 = "chat-agent"
 TEMPLATE_V2 = "chat-agent-v2"
+TEMPLATE_V3 = "chat-agent-v3"
+TEMPLATE_V4 = "chat-agent-v4"
+# The same agent as version 4, with snapshots that keep only its volume.
+TEMPLATE_V4_LEAN = "chat-agent-v4-lean"
+TEMPLATE_V5 = "chat-agent-v5"
+# The tags the learner gives the versions of their image, in the order they build them.
+IMAGE_TAGS = ("v1", "v2", "v3", "v4", "v5")
+# Where an actor's durable volume is mounted, and what the agent keeps there.
+DATA_MOUNT = "/data"
+# Where an actor finds its own name, in a file Substrate writes.
+ACTOR_INFO_DIR = "/run/ate/actor"
+ACTOR_NAME_FILE = "name"
+# The tag the learner gives a briefed agent's snapshot.
+TAG_NAME = "briefed"
+# The learner's front door: the port it listens on, the first port it uses to
+# reach its actors, and what it puts in front of a user's name to name their actor.
+FRONT_DOOR_PORT = 8090
+FIRST_ACTOR_PORT = 8100
+USER_PREFIX = "user-"
 TRUST_BUNDLE_DIR = "/run/ate/egress-trust-bundle"
 TRUST_BUNDLE_FILE = "trust-bundle.pem"
 # Port the learner's agent listens on when it runs on their own machine, unless
-# Settings names another. The actor proxies in later steps take 8000 to 8002.
+# Settings names another. The actor proxies in the lessons take 8000 to 8009.
 DEFAULT_LOCAL_AGENT_PORT = 8080
-PROXY_PORTS = range(8000, 8003)
+PROXY_PORTS = range(8000, 8010)
 
 
 @dataclass
@@ -208,8 +227,8 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
     images = images or {}
     unknown = f"{registry}/{IMAGE_NAME}@sha256:<the digest of your image>"
     return {
-        "IMAGE_V1": images.get("v1") or unknown,
-        "IMAGE_V2": images.get("v2") or unknown,
+        # IMAGE_V1, IMAGE_V2, and so on: the digest name of each version the learner pushed.
+        **{f"IMAGE_{tag.upper()}": images.get(tag) or unknown for tag in IMAGE_TAGS},
         "REGISTRY": registry,
         "PLATFORM": settings.platform or host_platform(),
         "WORKER_IMAGE": settings.worker_image or f"{SUBSTRATE_IMAGE_REPO}/ateworker-gvisor:{SUBSTRATE_VERSION}",
@@ -225,6 +244,17 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
         "IMAGE_NAME": IMAGE_NAME,
         "TEMPLATE_V1": TEMPLATE_V1,
         "TEMPLATE_V2": TEMPLATE_V2,
+        "TEMPLATE_V3": TEMPLATE_V3,
+        "TEMPLATE_V4": TEMPLATE_V4,
+        "TEMPLATE_V4_LEAN": TEMPLATE_V4_LEAN,
+        "TEMPLATE_V5": TEMPLATE_V5,
+        "DATA_MOUNT": DATA_MOUNT,
+        "ACTOR_INFO_DIR": ACTOR_INFO_DIR,
+        "ACTOR_NAME_FILE": ACTOR_NAME_FILE,
+        "TAG_NAME": TAG_NAME,
+        "FRONT_DOOR_PORT": str(FRONT_DOOR_PORT),
+        "FIRST_ACTOR_PORT": str(FIRST_ACTOR_PORT),
+        "USER_PREFIX": USER_PREFIX,
         "TRUST_BUNDLE_DIR": TRUST_BUNDLE_DIR,
         "TRUST_BUNDLE_FILE": TRUST_BUNDLE_FILE,
         "LOCAL_AGENT_PORT": str(local_agent_port(settings)),

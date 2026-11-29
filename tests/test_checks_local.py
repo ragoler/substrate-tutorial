@@ -23,11 +23,14 @@ from tutor import checks, cluster, config, lessons, workspace
 
 FIRST = "your-first-actor"
 MODEL = "a-real-model"
+STATE = "state-that-lasts"
 LOCAL_STEPS = [
     f"{FIRST}/02-write-the-agent",
     f"{FIRST}/03-give-it-a-memory",
     f"{FIRST}/04-ready-endpoint",
     f"{MODEL}/01-a-real-model",
+    f"{STATE}/01-notes-in-a-file",
+    f"{STATE}/03-keep-the-conversation",
 ]
 
 

@@ -1,0 +1,29 @@
+title: State that lasts
+summary: Keep notes in a file, see what each kind of snapshot keeps, and move an actor to a new version without losing its data.
+level: intermediate
+minutes: 45
+# The chapter whose end state this one begins with.
+starts_from: a-real-model
+needs:
+  model: true
+since: "1.0"
+verified: "1.0.1"
+revision: 1
+uses:
+  - kubectl ate update actor --template
+  - kubectl ate suspend actor
+  - ActorTemplate.volumes.durableDir
+  - ActorTemplate.containers.volumeMounts
+  - ActorTemplate.containers.env
+  - ActorTemplate.snapshotConfig.preferredFidelity
+  - SNAPSHOT_FIDELITY_MEMORY
+  - SNAPSHOT_FIDELITY_ROOTFS
+  - SNAPSHOT_FIDELITY_VOLUMES
+steps:
+  - 01-notes-in-a-file
+  - 02-a-volume
+  - 03-keep-the-conversation
+  - 04-a-new-version
+  - 05-snapshot-kinds
+  # A closing page. It has no check, so it is not counted as a step.
+  - 06-what-you-learned

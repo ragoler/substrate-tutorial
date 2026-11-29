@@ -24,19 +24,19 @@ which shows what exists, what you have done, and where to go on.
 
 ![The course map: chapters grouped by goal, with your progress](docs/images/map.png)
 
-Two chapters exist today. Each ends with a summary page: what you learned,
-the commands worth keeping, and what comes next.
+Five chapters exist today, in the Build track. Each one starts where the one
+before it ends, and each ends with a summary page: what you learned, the
+commands worth keeping, and what comes next.
 
-**Your first actor**, 10 steps, about an hour. You write a small Python web
-server that holds a conversation in memory, package it, and run it as a
-Substrate actor. You suspend it, watch it come back with its memory intact,
-and run several users' agents on one worker.
+| Chapter | Steps | About | What you do |
+|---|---|---|---|
+| **Your first actor** | 10 | an hour | Write a small Python web server that holds a conversation in memory, package it, and run it as a Substrate actor. Suspend it, watch it come back with its memory intact, and run several users' agents on one worker. |
+| **A real model** | 4 | 40 minutes | Connect the agent to Gemini. Watch the call fail, because an actor has no network access by default. Open one door with an egress policy, and let Substrate's gateway add the API key so the key never enters the agent. |
+| **State that lasts** | 5 | 45 minutes | Give the agent notes and a conversation that live in files on a volume. See what each kind of snapshot keeps, and move a living actor to a new version without losing its data. |
+| **Save points and copies** | 5 | 45 minutes | Name a snapshot of a briefed agent and start new users from it. Go back to a save point after a bad turn, and recover actors whose worker went away. |
+| **A front door for many users** | 4 | 45 minutes | Write a Python service that creates an actor for each user who shows up, suspends the idle ones, and puts everything back when it stops. |
 
-**A real model**, 4 steps, about 40 minutes. You connect the agent to
-Gemini. You watch the call fail, because an actor has no network access by
-default. You open one door with an egress policy, and let Substrate's
-gateway add the API key so the key never enters the agent. This chapter
-starts from where the first one ends, and needs access to Gemini.
+Every chapter after the first needs access to Gemini.
 
 More chapters are planned, and the map lists them. [plan.md](plan.md) says
 what they are and how the course will follow Substrate releases.
@@ -126,7 +126,7 @@ the header the gateway fills in all match the service you use.
 
 | Path | What it holds |
 |---|---|
-| `workspace/` | Your files: `agent.py`, the Dockerfile, and the YAML you write. |
+| `workspace/` | Your files: `agent.py`, the Dockerfile, the YAML you write, and later `frontdoor.py`. |
 | `.tutorial/` | The tutorial's state: the Substrate release it installed from, the `kubectl ate` binary, its kubeconfig, your settings and progress, and your model credential. Only you can read it. |
 | `.env` | Your own settings, such as your Google Cloud project. Optional. |
 | `lessons/` | The course: one folder per chapter, with its text, starter files, and solutions. |
@@ -148,14 +148,16 @@ To start the course over on the same cluster, delete `workspace/` and
 
 ## Status
 
-The first two chapters are complete. Their content is written for Substrate
-v1.0.1, and was walked end to end on a local kind cluster and on a GKE
-cluster that the tutorial created, with Gemini reached through Vertex AI
-for both the tutor and the agent. That walk was done when the two chapters
-were still one. It has not been repeated since they were split.
+The five chapters are complete, and written for Substrate v1.0.1. Each was
+walked end to end on a local kind cluster, with Gemini reached through
+Vertex AI for both the tutor and the agent.
 
-Not verified yet: the Gemini API key path with a real key, and a full run of
-the course on Linux. Every full run so far was on macOS.
+Not verified yet:
+
+- The three newest chapters on GKE. The first two were walked on a GKE
+  cluster that the tutorial created, when they were still one chapter.
+- The Gemini API key path with a real key.
+- A full run of the course on Linux. Every full run so far was on macOS.
 
 ## Working on the tutorial
 
@@ -170,6 +172,9 @@ the tutorial, finish cluster setup in the page, and run:
 ```sh
 TUTORIAL_URL="<the link start.sh printed>" .venv/bin/python tests/e2e/walk.py
 ```
+
+`--chapter ID` walks one chapter, starting from what the chapters before it
+left on the cluster. `--reset` first deletes what an earlier walk created.
 
 [docs/design.md](docs/design.md) explains how the pieces fit, the lesson
 format, and how to add a step, a page, or a chapter. [AGENTS.md](AGENTS.md)

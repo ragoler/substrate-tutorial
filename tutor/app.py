@@ -255,7 +255,7 @@ def create_app(
 
     def variables(settings: Settings) -> dict[str, str]:
         registry = settings.registry or config.KIND_REGISTRY
-        images = {tag: cluster.pushed_image(tag, registry) or "" for tag in ("v1", "v2")} if settings.cluster else {}
+        images = {tag: cluster.pushed_image(tag, registry) or "" for tag in config.IMAGE_TAGS} if settings.cluster else {}
         return config.lesson_variables(settings, images)
 
     async def refresh_credential_file(settings: Settings) -> str:
@@ -413,7 +413,7 @@ def create_app(
             if not 1024 <= body.agent_port <= 65535:
                 raise HTTPException(400, "The agent's port must be between 1024 and 65535.")
             if body.agent_port in config.PROXY_PORTS:
-                raise HTTPException(400, "Ports 8000 to 8002 are taken by the actor proxies in later steps. Choose another port.")
+                raise HTTPException(400, "Ports 8000 to 8009 are taken by the actor proxies in the lessons. Choose another port.")
             settings.agent_port = body.agent_port
         if not settings.tutor_model:
             settings.tutor_model = config.DEFAULT_GEMINI_MODEL
@@ -524,6 +524,11 @@ def create_app(
             if command.background and any(job.command.display == command.display for job in jobs.running_background()):
                 raise ValueError("That is already running. Stop it with its stop button above the console, then start it again.")
             if command.port and await asyncio.to_thread(port_in_use, command.port):
+                if command.port == config.FRONT_DOOR_PORT:
+                    raise ValueError(
+                        f"Port {command.port} is in use by another program on this machine, so your front door cannot "
+                        "listen on it. Stop that program, then start the front door again."
+                    )
                 raise ValueError(
                     f"Port {command.port} is in use by another program on this machine, so your agent cannot listen on it. "
                     "Open Settings and choose another port for your agent."

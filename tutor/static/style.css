@@ -122,6 +122,9 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .lesson pre.console { background: var(--console); color: var(--console-ink); border-color: var(--console); cursor: pointer; padding-right: 110px; white-space: pre-wrap; word-break: break-word; }
 .lesson pre.console::before { content: "$ "; color: #7f8ea3; }
 .lesson pre .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 2px 8px; opacity: 0.85; color: var(--ink); }
+.lesson table { border-collapse: collapse; margin: 10px 0; font-size: 14px; }
+.lesson th, .lesson td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+.lesson th { background: var(--wash); }
 .lesson :not(pre) > code { background: var(--wash); border-radius: 4px; padding: 1px 4px; }
 
 .check-area { border-top: 1px solid var(--line); padding: 10px 22px 12px; background: var(--paper); max-height: 46%; overflow-y: auto; }

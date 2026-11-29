@@ -105,6 +105,48 @@ def get_egress_policy(actor: str, atespace: str = config.ATESPACE) -> dict | Non
     return ate_json("get", "egress-policy", actor, "-a", atespace)
 
 
+def get_tag(name: str, atespace: str = config.ATESPACE) -> dict | None:
+    return ate_json("get", "tag", name, "-a", atespace)
+
+
+def actor_events(name: str, atespace: str = config.ATESPACE, since: str = "1h", uid: str = "") -> list[dict]:
+    """What the control plane logged about one actor lately, oldest first.
+
+    With a uid, only the actor that has that uid counts. An actor that was
+    deleted and made again under the same name is another actor.
+
+    Each event has "time", "operation" (such as "suspend", "resume", or
+    "revert"), and "state" (such as "running", "suspended", or "crashed").
+    The control plane writes one log record for every change of an actor's
+    state. Nothing else keeps a history of an actor.
+    """
+    result = kubectl(
+        "logs", "-n", "ate-system", "-l", "app=ate-api-server", "--all-containers", "--prefix=false",
+        f"--since={since}", "--tail=-1", timeout=60,
+    )  # fmt: skip
+    events = []
+    marker = f'"ate.actor.name":"{name}"'
+    for line in result.stdout.splitlines() if result.returncode == 0 else []:
+        if marker not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if uid and record.get("ate.actor.uid") != uid:
+            continue
+        if record.get("ate.atespace") == atespace and record.get("msg") in ("Actor state changed", "Actor crashed"):
+            events.append(
+                {
+                    "time": record.get("time", ""),
+                    "operation": record.get("ate.actor.operation.name", ""),
+                    "state": record.get("ate.actor.state", ""),
+                }
+            )
+    # Two replicas of the control plane log side by side.
+    return sorted(events, key=lambda event: event["time"])
+
+
 def actor_state(actor: dict | None) -> str:
     return ((actor or {}).get("status") or {}).get("state", "")
 

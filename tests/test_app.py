@@ -81,7 +81,7 @@ def test_state_lists_the_course_and_hides_keys(client):
     data = client.get("/api/state").json()
     assert [track["id"] for track in data["course"]["tracks"]] == ["build", "operate", "secure"]
     chapters = _chapters(data)
-    assert list(chapters) == [FIRST, MODEL]
+    assert list(chapters)[:2] == [FIRST, MODEL] and len(chapters) == 5
     first, model = chapters[FIRST], chapters[MODEL]
     assert first["total"] == 10 and len(first["steps"]) == 11 and model["total"] == 4 and len(model["steps"]) == 5
     assert [s["id"] for s in first["steps"] if s["page"]] == [f"{FIRST}/11-what-you-learned"]
@@ -92,7 +92,7 @@ def test_state_lists_the_course_and_hides_keys(client):
     assert model["level"] == "beginner" and model["minutes"] > 0 and model["summary"]
     # Chapters that do not exist yet are listed without steps.
     planned = [item["title"] for track in data["course"]["tracks"] for item in track["planned"]]
-    assert "State that lasts" in planned and len(planned) == 7
+    assert "Who may do what" in planned and len(planned) == 4
     assert data["model"]["has_gemini_key"] is True and data["model"]["access"] == "api-key"
     assert "secret-key-value" not in json.dumps(data)
 

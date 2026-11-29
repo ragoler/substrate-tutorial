@@ -830,6 +830,7 @@ function openSettings() {
   $("set-provider").value = s.tutor_provider;
   $("set-model").value = s.tutor_model;
   $("set-base-url").value = s.tutor_base_url;
+  $("set-agent-port").value = s.agent_port;
   $("settings-status").textContent = model.missing;
   toggleSettingsFields();
   $("settings-dialog").showModal();
@@ -854,10 +855,11 @@ async function saveSettings() {
         tutor_provider: $("set-provider").value,
         tutor_model: $("set-model").value,
         tutor_base_url: $("set-base-url").value,
+        agent_port: Number($("set-agent-port").value) || state.settings.agent_port,
       },
     }));
     $("settings-dialog").close();
-    // The lesson text names the model service, so show it again.
+    // The lesson text names the model service and the agent's port, so show it again.
     if (state.step) await loadStep(state.step.id);
   } catch (err) {
     $("settings-status").textContent = err.message;

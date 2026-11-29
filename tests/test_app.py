@@ -18,6 +18,7 @@
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 
@@ -467,3 +468,40 @@ def test_pages_carry_security_headers(client):
     assert "script-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["referrer-policy"] == "no-referrer"
     assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_the_agent_port_is_a_setting_the_lessons_and_the_console_follow(client):
+    default = client.get("/api/state").json()["settings"]["agent_port"]
+    assert default == config.DEFAULT_LOCAL_AGENT_PORT
+    assert client.post("/api/settings", json={"agent_port": 80}).status_code == 400
+    refused = client.post("/api/settings", json={"agent_port": 8001})
+    assert refused.status_code == 400 and "actor proxies" in refused.json()["detail"]
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        chosen = probe.getsockname()[1]
+    assert client.post("/api/settings", json={"agent_port": chosen}).json()["settings"]["agent_port"] == chosen
+    # Saving other settings leaves the port alone.
+    assert client.post("/api/settings", json={"tutor_model": "m"}).json()["settings"]["agent_port"] == chosen
+    assert f"localhost:{chosen}/chat" in client.get("/api/steps/02-write-the-agent").json()["html"]
+
+    workspace.write(
+        "agent.py",
+        "import os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "print('port', os.environ['PORT'], flush=True)\n"
+        "HTTPServer((os.environ['HOST'], int(os.environ['PORT'])), BaseHTTPRequestHandler).serve_forever()\n",
+    )
+    events = _events(client.post("/api/run", json={"command": "python3 agent.py"}))
+    assert f"port {chosen}" in "".join(e["data"] for e in events if e["type"] == "out")
+    for job in client.get("/api/jobs").json()["jobs"]:
+        client.delete(f"/api/jobs/{job['id']}")
+
+
+def test_a_taken_agent_port_is_refused_with_a_way_out(client):
+    workspace.write("agent.py", "import time\ntime.sleep(60)\n")
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", config.DEFAULT_LOCAL_AGENT_PORT))
+        taken.listen()
+        refused = client.post("/api/run", json={"command": "python3 agent.py"})
+    assert refused.status_code == 400
+    assert f"Port {config.DEFAULT_LOCAL_AGENT_PORT} is in use" in refused.json()["detail"] and "Settings" in refused.json()["detail"]
+    assert client.get("/api/jobs").json()["jobs"] == []

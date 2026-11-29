@@ -32,7 +32,7 @@ from pydantic import BaseModel
 from . import ai, checks, cluster, config, evidence, lessons, modelaccess, progress, workspace
 from .ai import Message, TutorError, prompts
 from .config import Settings
-from .runner import JobManager, parse
+from .runner import JobManager, parse, port_in_use
 from .setup import SetupRun, gke, kind
 from .setup import Step as SetupStep
 
@@ -87,6 +87,7 @@ class SettingsRequest(BaseModel):
     tutor_model: str | None = None
     tutor_base_url: str | None = None
     tutor_api_key: str | None = None
+    agent_port: int | None = None
 
 
 class SetupRequest(BaseModel):
@@ -255,6 +256,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
                 "tutor_model": settings.tutor_model,
                 "tutor_base_url": settings.tutor_base_url,
                 "has_tutor_key": bool(config.tutor_api_key()),
+                "agent_port": config.local_agent_port(settings),
             },
             "defaults": {
                 "gke_project": os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
@@ -284,6 +286,12 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
             value = getattr(body, name)
             if value is not None:
                 setattr(settings, name, value.strip())
+        if body.agent_port is not None and body.agent_port != config.local_agent_port(settings):
+            if not 1024 <= body.agent_port <= 65535:
+                raise HTTPException(400, "The agent's port must be between 1024 and 65535.")
+            if body.agent_port in config.PROXY_PORTS:
+                raise HTTPException(400, "Ports 8000 to 8002 are taken by the actor proxies in later steps. Choose another port.")
+            settings.agent_port = body.agent_port
         if not settings.tutor_model:
             settings.tutor_model = config.DEFAULT_GEMINI_MODEL
         settings.save()
@@ -389,6 +397,11 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
             command = await asyncio.to_thread(parse, body.command)
             if command.background and any(job.command.display == command.display for job in jobs.running_background()):
                 raise ValueError("That is already running. Stop it with its stop button above the console, then start it again.")
+            if command.port and await asyncio.to_thread(port_in_use, command.port):
+                raise ValueError(
+                    f"Port {command.port} is in use by another program on this machine, so your agent cannot listen on it. "
+                    "Open Settings and choose another port for your agent."
+                )
             job = await jobs.start(command)
         except ValueError as err:
             raise HTTPException(400, str(err)) from None
@@ -470,7 +483,7 @@ def create_app(launch_token: str | None = None, allowed_hosts: set[str] | None =
         # answer is never the last thing the model reads before it replies.
         messages = [*history[-8:], Message("user", f"{context}\n\n{request_text}")]
         try:
-            text = await provider.generate(prompts.SYSTEM + "\n" + prompts.REFERENCE, _merge(messages))
+            text = await provider.generate(prompts.SYSTEM + "\n" + prompts.reference(Settings.load()), _merge(messages))
         except TutorError as err:
             raise HTTPException(502, str(err)) from None
         history.append(Message("user", remember_as))

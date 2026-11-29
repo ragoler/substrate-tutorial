@@ -73,8 +73,10 @@ TEMPLATE_V1 = "chat-agent"
 TEMPLATE_V2 = "chat-agent-v2"
 TRUST_BUNDLE_DIR = "/run/ate/egress-trust-bundle"
 TRUST_BUNDLE_FILE = "trust-bundle.pem"
-# Port the learner's agent listens on when it runs on their own machine.
-LOCAL_AGENT_PORT = 8080
+# Port the learner's agent listens on when it runs on their own machine, unless
+# Settings names another. The actor proxies in later steps take 8000 to 8002.
+DEFAULT_LOCAL_AGENT_PORT = 8080
+PROXY_PORTS = range(8000, 8003)
 
 
 @dataclass
@@ -102,6 +104,8 @@ class Settings:
     tutor_model: str = DEFAULT_GEMINI_MODEL
     # Base URL for the openai-compatible provider.
     tutor_base_url: str = ""
+    # Port for `python3 agent.py` on this machine; 0 means DEFAULT_LOCAL_AGENT_PORT.
+    agent_port: int = 0
 
     @classmethod
     def load(cls) -> "Settings":
@@ -117,6 +121,12 @@ class Settings:
     def save(self) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2) + "\n")
+
+
+def local_agent_port(settings: Settings | None = None) -> int:
+    """The port the learner's agent listens on when it runs on their own machine."""
+    settings = settings or Settings.load()
+    return settings.agent_port or DEFAULT_LOCAL_AGENT_PORT
 
 
 def host_platform() -> str:
@@ -196,7 +206,7 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
         "TEMPLATE_V2": TEMPLATE_V2,
         "TRUST_BUNDLE_DIR": TRUST_BUNDLE_DIR,
         "TRUST_BUNDLE_FILE": TRUST_BUNDLE_FILE,
-        "LOCAL_AGENT_PORT": str(LOCAL_AGENT_PORT),
+        "LOCAL_AGENT_PORT": str(local_agent_port(settings)),
         **modelaccess.lesson_variables(modelaccess.resolve(settings), settings.tutor_model or DEFAULT_GEMINI_MODEL),
     }
 

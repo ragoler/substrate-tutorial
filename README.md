@@ -76,6 +76,10 @@ The tutor is optional. Without a model you still get the checks and the
 hints the lesson authors wrote. **Settings** also lets you point the tutor at
 any service with an OpenAI-compatible API, such as a local model.
 
+**Settings** is also where you change the port your agent uses when it runs
+on your own machine, 8080 unless you say otherwise. Change it if another
+program already has that port.
+
 What the tutor is sent stays between your machine and the model you chose.
 Your model credential is removed from everything sent to it.
 

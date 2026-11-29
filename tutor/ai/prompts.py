@@ -85,8 +85,7 @@ Names the course uses
 atespace {config.ATESPACE}; worker namespace {config.WORKER_NAMESPACE}; pool {config.POOL_NAME} with \
 label {config.POOL_LABEL_KEY}: {config.POOL_LABEL_VALUE}; image {config.IMAGE_NAME} with tags v1 and v2; \
 templates {config.TEMPLATE_V1} and {config.TEMPLATE_V2}; actors alice (proxy port 8000), bob (8001), \
-carol (8002); Secret {config.SECRET_NAME} with key {config.SECRET_KEY} in namespace {config.SECRET_NAMESPACE}. \
-The agent runs locally on port {config.LOCAL_AGENT_PORT}.
+carol (8002); Secret {config.SECRET_NAME} with key {config.SECRET_KEY} in namespace {config.SECRET_NAMESPACE}.
 
 Commands
 kubectl ate get atespaces | create atespace NAME
@@ -143,6 +142,16 @@ k8s-credential-provider-namespace-policy ConfigMap does not list the atespace an
 - Code changes do not show up on the cluster: the image was not rebuilt and pushed, or the \
 template still names the old digest.
 """
+
+
+def reference(settings: config.Settings) -> str:
+    """The course reference, with the port this learner's agent uses on their own machine."""
+    port = config.local_agent_port(settings)
+    return (
+        REFERENCE
+        + f"\nOn the learner's machine `python3 agent.py` listens on port {port}. "
+        + "The learner can change that port under Settings if another program uses it.\n"
+    )
 
 
 def build_context(

@@ -15,6 +15,8 @@
 
 """Shared test setup: every test gets its own state and workspace directories."""
 
+import socket
+
 import pytest
 
 from tutor import config
@@ -36,6 +38,10 @@ def isolated_dirs(tmp_path, monkeypatch):
         "BIN_DIR": state / "bin",
     }.items():
         monkeypatch.setattr(config, name, value)
+    # A port nothing else on this machine uses, so the tests pass where 8080 is taken.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(config, "DEFAULT_LOCAL_AGENT_PORT", probe.getsockname()[1])
     # Tests decide the model access themselves; the developer's environment must not.
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"):
         monkeypatch.delenv(name, raising=False)

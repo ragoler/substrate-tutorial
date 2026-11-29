@@ -40,6 +40,9 @@ Run your agent on your own machine. The console runs it on port
 python3 agent.py
 ```
 
+If another program on your machine already uses that port, open
+**Settings** and choose another one. The commands in the lessons follow.
+
 Send it a message:
 
 ```console

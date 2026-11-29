@@ -29,6 +29,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -59,6 +60,8 @@ class Command:
     argv: list[str]
     background: bool = False
     env: dict[str, str] = field(default_factory=dict)
+    # A port on this machine the command listens on, when the runner chose it.
+    port: int = 0
 
 
 def split(text: str) -> list[str]:
@@ -169,7 +172,9 @@ def _curl(display: str, argv: list[str]) -> Command:
 def _python(display: str, argv: list[str]) -> Command:
     if argv[1:] != ["agent.py"]:
         raise CommandError("Only python3 agent.py is available here. It runs your agent on this machine.")
-    env = {"PORT": str(config.LOCAL_AGENT_PORT), "HOST": "127.0.0.1"}
+    settings = config.Settings.load()
+    port = config.local_agent_port(settings)
+    env = {"PORT": str(port), "HOST": "127.0.0.1"}
     if "SSL_CERT_FILE" not in os.environ:
         # Some Python installs ship without root certificates, which breaks the HTTPS call to the model.
         try:
@@ -179,12 +184,23 @@ def _python(display: str, argv: list[str]) -> Command:
         except ImportError:
             pass
     # Off the cluster there is no gateway to add the credential, so pass it in.
-    access = modelaccess.resolve(config.Settings.load())
+    access = modelaccess.resolve(settings)
     try:
         env[access.credential_env] = modelaccess.credential(access)
     except modelaccess.ModelAccessError:
         pass  # not configured yet; the agent then sends its placeholder
-    return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env)
+    return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env, port=port)
+
+
+def port_in_use(port: int) -> bool:
+    """Whether another program on this machine already listens on the port."""
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
 
 
 def _read_only(display: str, argv: list[str]) -> Command:

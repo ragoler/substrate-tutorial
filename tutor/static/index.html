@@ -171,6 +171,11 @@ limitations under the License.
       <label>Base URL <input id="set-base-url" placeholder="http://localhost:11434/v1"></label>
       <label>API key <input id="set-tutor-key" type="password" placeholder="Paste a key to save or replace it" autocomplete="off"><small id="set-tutor-key-status"></small></label>
     </div>
+    <h3>Your agent on this machine</h3>
+    <label>Port for <code>python3 agent.py</code>
+      <input id="set-agent-port" type="number" min="1024" max="65535" step="1">
+      <small>Change it if another program on this machine already uses the port. The lessons' commands follow.</small>
+    </label>
     <div class="dialog-buttons">
       <span id="settings-status"></span>
       <div class="spacer"></div>

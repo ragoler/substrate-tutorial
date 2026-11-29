@@ -126,6 +126,35 @@ async function readEvents(response, onEvent) {
   }
 }
 
+// Asks the learner to confirm something, in a dialog of the page's own.
+// Resolves to true when they confirm, and to false when they cancel or press Escape.
+function ask({ title, message, confirm, danger = false }) {
+  const dialog = $("confirm-dialog");
+  const ok = $("confirm-ok");
+  const cancel = $("confirm-cancel");
+  $("confirm-title").textContent = title;
+  $("confirm-message").textContent = message;
+  ok.textContent = confirm;
+  ok.classList.toggle("danger", danger);
+  return new Promise((resolve) => {
+    const answer = (confirmed) => {
+      ok.onclick = cancel.onclick = dialog.oncancel = null;
+      if (dialog.open) dialog.close();
+      resolve(confirmed);
+    };
+    ok.onclick = () => answer(true);
+    cancel.onclick = () => answer(false);
+    dialog.oncancel = (event) => {
+      // Escape. Close only this dialog, not a dialog that is open under it.
+      event.preventDefault();
+      answer(false);
+    };
+    dialog.showModal();
+    // Enter must not delete anything by accident.
+    (danger ? cancel : ok).focus();
+  });
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -775,7 +804,13 @@ async function showSolution() {
 }
 
 async function resetStep() {
-  if (!confirm("Replace this step's files with their starting versions? Your changes to them will be lost.")) return;
+  const confirmed = await ask({
+    title: "Reset this step's files?",
+    message: "The step's files go back to how the step begins. Your changes to them will be lost.",
+    confirm: "Reset the files",
+    danger: true,
+  });
+  if (!confirmed) return;
   await flushSave();
   const result = await api(`/api/steps/${state.step.id}/reset`, { method: "POST" });
   for (const name of result.files) documents.delete(name);
@@ -955,10 +990,19 @@ function canDeleteCluster() {
 
 async function deleteCluster() {
   const name = describeCluster() || `GKE ${state.cluster.gke_cluster}`;
-  const what = state.cluster.mode === "existing"
-    ? "Stop using this cluster? Nothing on the cluster is deleted."
-    : `Delete the cluster ${name} and everything on it?`;
-  if (!confirm(what)) return;
+  const confirmed = await ask(state.cluster.mode === "existing"
+    ? {
+      title: "Stop using this cluster?",
+      message: "The tutorial forgets the cluster. Nothing on the cluster is deleted.",
+      confirm: "Stop using it",
+    }
+    : {
+      title: `Delete the cluster ${name}?`,
+      message: "The cluster and everything on it are deleted. Your files and your progress are kept.",
+      confirm: "Delete the cluster",
+      danger: true,
+    });
+  if (!confirmed) return;
   await followSetup(() => api("/api/setup/teardown", { method: "POST", body: {}, raw: true }), "The cluster is gone.");
   refreshPreflight();
 }
@@ -974,7 +1018,14 @@ async function startSetup() {
     registry: $("existing-registry").value,
     platform: $("existing-platform").value,
   };
-  if (mode === "gke" && !confirm("This creates billable resources in your Google Cloud project. Continue?")) return;
+  if (mode === "gke") {
+    const confirmed = await ask({
+      title: "Create a GKE cluster?",
+      message: "This creates billable resources in your Google Cloud project. They cost money until you delete the cluster.",
+      confirm: "Create the cluster",
+    });
+    if (!confirmed) return;
+  }
   const ok = await followSetup(() => api("/api/setup/run", { method: "POST", body, raw: true }), "Your cluster is ready.");
   if (ok) $("setup-start").textContent = "Set up again";
 }

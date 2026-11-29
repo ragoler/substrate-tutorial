@@ -204,6 +204,9 @@ code { font-family: var(--mono); font-size: 0.92em; }
 
 .dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; width: min(640px, 92vw); max-height: 90vh; overflow-y: auto; }
 .dialog.wide { width: min(900px, 94vw); }
+.dialog.small { width: min(460px, 92vw); box-shadow: 0 18px 50px rgba(16, 21, 28, 0.28); }
+.confirm-message { margin: 6px 0 0; white-space: pre-line; }
+button.primary.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 .dialog::backdrop { background: rgba(16, 21, 28, 0.45); }
 .dialog h2 { margin: 0 0 6px; font-size: 20px; }
 .dialog h3 { margin: 16px 0 4px; font-size: 15px; }

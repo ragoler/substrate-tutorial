@@ -74,6 +74,13 @@ help you get a cluster:
 
 The tutorial keeps its own kubeconfig. It never changes yours.
 
+The tutorial also watches the cluster. If one of Substrate's own parts stops
+working, for example after your laptop slept for a few days, the cluster's
+name at the top of the page turns red and the console says so. Click the
+name to see what is wrong in plain words. For a cluster the tutorial created,
+**Fix it** restarts what is broken. For a cluster you brought, it only tells
+you what it found.
+
 ## The AI tutor
 
 When you press **Check my work**, plain code decides whether the step is
@@ -152,10 +159,19 @@ The five chapters are complete, and written for Substrate v1.0.1. Each was
 walked end to end on a local kind cluster, with Gemini reached through
 Vertex AI for both the tutor and the agent.
 
+The watch on the cluster and **Fix it** were tried on both kinds of cluster
+the tutorial creates. On a GKE cluster the router was made unready the way
+it once became on a laptop that slept. The page reported it, the tutor
+named it, and Fix restarted it. On a local cluster the same was done with a
+stand-in pod.
+
 Not verified yet:
 
-- The three newest chapters on GKE. The first two were walked on a GKE
-  cluster that the tutorial created, when they were still one chapter.
+- The three newest chapters on GKE, apart from the check that version 4's
+  template saves memory. The first two were walked on a GKE cluster that the
+  tutorial created, when they were still one chapter.
+- Starting a stopped local cluster or its registry with **Fix it**. The
+  unit tests cover it with a stand-in for Docker.
 - The Gemini API key path with a real key.
 - A full run of the course on Linux. Every full run so far was on macOS.
 

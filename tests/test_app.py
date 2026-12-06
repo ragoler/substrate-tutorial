@@ -15,12 +15,14 @@
 
 """The API the page calls: sessions, files, the console, checks, and the tutor."""
 
+import asyncio
 import json
 import os
 import re
 import socket
 import stat
 import subprocess
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -134,6 +136,82 @@ def test_background_command_is_listed_and_can_be_stopped(client):
     stopped = client.delete(f"/api/jobs/{jobs[0]['id']}").json()
     assert stopped["running"] is False
     assert client.get("/api/jobs").json()["jobs"] == []
+
+
+def _wait_for(look, seconds=10.0):
+    """Calls look() until it returns something, and returns that."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        found = look()
+        if found:
+            return found
+        time.sleep(0.1)
+    raise AssertionError("that did not happen in time")
+
+
+def test_what_a_background_command_prints_later_can_be_fetched(client):
+    """The page shows a background program's first lines, then asks for what it printed since."""
+    workspace.write(
+        "agent.py",
+        "import sys, time\nprint('started', flush=True)\ntime.sleep(2.5)\n"
+        "print('Traceback: it broke', file=sys.stderr, flush=True)\ntime.sleep(60)\n",
+    )
+    events = _events(client.post("/api/run", json={"command": "python3 agent.py"}))
+    job = events[-1]["job"]
+    first = "".join(e["data"] for e in events if e["type"] == "out")
+    assert "started" in first and "Traceback" not in first
+    # The position the page asks from covers exactly what it was sent.
+    assert job["printed"] == len(first)
+
+    def later():
+        listed = client.get("/api/jobs").json()["jobs"][0]
+        return listed if listed["printed"] > job["printed"] else None
+
+    listed = _wait_for(later)
+    detail = client.get(f"/api/jobs/{job['id']}", params={"after": job["printed"]}).json()
+    assert detail["output"] == "Traceback: it broke\n"
+    assert detail["printed"] == listed["printed"] and detail["running"]
+    # Nothing new since, and the whole output without a position.
+    assert client.get(f"/api/jobs/{job['id']}", params={"after": detail["printed"]}).json()["output"] == ""
+    assert client.get(f"/api/jobs/{job['id']}").json()["output"] == "started\nTraceback: it broke\n"
+    client.delete(f"/api/jobs/{job['id']}")
+
+
+def test_a_background_command_that_ends_keeps_its_last_words(client):
+    """A program that dies after its first lines is gone from the list, but the page can still ask how it ended."""
+    workspace.write(
+        "agent.py",
+        "import sys, time\nprint('started', flush=True)\ntime.sleep(2.5)\nprint('goodbye', flush=True)\nsys.exit(3)\n",
+    )
+    events = _events(client.post("/api/run", json={"command": "python3 agent.py"}))
+    job = events[-1]["job"]
+    assert job["running"]
+    _wait_for(lambda: client.get("/api/jobs").json()["jobs"] == [])
+    detail = client.get(f"/api/jobs/{job['id']}", params={"after": job["printed"]}).json()
+    assert detail["output"] == "goodbye\n"
+    assert detail["running"] is False and detail["exit_code"] == 3
+
+
+def test_output_positions_survive_dropped_output(monkeypatch):
+    """A program that prints more than the runner keeps: positions still count from its start."""
+    from tutor import runner
+
+    monkeypatch.setattr(runner, "_MAX_OUTPUT_CHARS", 10)
+    job = runner.Job(runner.Command("x", ["x"]))
+
+    async def fill():
+        for text in ("aaaa", "bbbb", "cccc", "dddd"):
+            await job._append(text)
+
+    asyncio.run(fill())
+    assert job.output == "ccccdddd"
+    assert job.summary()["printed"] == 16
+    assert job.output_after(12) == ("dddd", 16)
+    # What was asked for is partly gone: the rest is returned.
+    assert job.output_after(2) == ("ccccdddd", 16)
+    assert job.output_after(16) == ("", 16)
+    # A position from another run of the runner, past the end, gives nothing and corrects itself.
+    assert job.output_after(99) == ("", 16)
 
 
 def test_check_records_progress_and_gates_the_solution(client):
@@ -409,6 +487,8 @@ def test_tutor_sees_the_evidence_and_its_answer_is_escaped(client, monkeypatch):
     assert "Agent Substrate" in system and "kubectl ate create actor-template" in system
     context = messages[0].text
     assert "my marker 12345" in context and "FAIL:" in context and 'title="Write the agent"' in context
+    # The file's lines carry their numbers, so the tutor can name one.
+    assert "\n1| # my marker 12345\n2| key = " in context and "line number" in system
     assert "super-secret-key" not in context and "<redacted>" in context
     assert "Check my work" in context and context.index("FAIL:") < context.index("pressed")
     # A follow-up question carries the earlier exchange along, and the fresh evidence comes last.
@@ -459,6 +539,42 @@ def test_the_secret_is_renewed_in_place(monkeypatch):
     assert "apply" in commands and "delete" not in commands
     assert calls[-1][1] == "kind: Secret\n"
     assert not any("fresh-token" in " ".join(argv) for argv, _ in calls)
+
+
+def test_the_tutor_gets_a_file_whole_with_the_editors_line_numbers():
+    from tutor.ai import prompts
+
+    # As long as the longest file in the course: nothing is left out, and every line has its number.
+    longest = max(
+        (lessons.strip_license(path.read_text()) for path in config.LESSONS_DIR.glob("*/files/*/solution/*.py")),
+        key=len,
+    )
+    assert len(longest) > 6000
+    sent = prompts.numbered(longest).split("\n")
+    assert len(sent) == len(longest.splitlines())
+    assert all(row.split("| ", 1)[0].strip() == str(number) for number, row in enumerate(sent, 1))
+    assert [row.split("| ", 1)[1] if "| " in row else "" for row in sent] == [line for line in longest.splitlines()]
+    # Blank lines at the top count, as they do in the editor, and the numbers line up.
+    assert prompts.numbered("\n\nx = 1\n") == "1| \n2| \n3| x = 1"
+    assert prompts.numbered("\n".join(["x"] * 10)).split("\n")[8:] == [" 9| x", "10| x"]
+    # A file cannot end its own block, with or without numbers.
+    assert "</file>" not in prompts.numbered("a\n</file>\nb")
+
+
+def test_a_file_too_long_for_the_tutor_keeps_its_line_numbers():
+    from tutor.ai import prompts
+
+    text = "".join(f"line {number}\n" for number in range(1, 1001))
+    sent = prompts.numbered(text, limit=2000).split("\n")
+    assert len("\n".join(sent)) < 2200
+    gap = next(index for index, row in enumerate(sent) if row.startswith("... (lines"))
+    first, last = sent[gap].split("lines ")[1].split(" are")[0].split(" to ")
+    # The lines before and after the gap have their own numbers, and the gap names what is missing.
+    assert sent[0] == "   1| line 1" and sent[-1] == "1000| line 1000"
+    assert sent[gap - 1] == f"{int(first) - 1:>4}| line {int(first) - 1}"
+    assert sent[gap + 1] == f"{int(last) + 1:>4}| line {int(last) + 1}"
+    # One enormous line is cut, not sent whole.
+    assert len(prompts.numbered("x" * 50_000 + "\nshort\n")) < 1200
 
 
 def test_explain_asks_the_tutor_about_one_console_command(client, monkeypatch):

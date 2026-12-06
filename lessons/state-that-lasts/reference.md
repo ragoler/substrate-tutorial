@@ -11,7 +11,7 @@ The agent in this chapter
 - DATA_DIR is "data" on the learner's machine and {{DATA_MOUNT}} in the templates of this chapter.
 
 Names this chapter uses
-images {{IMAGE_NAME}} with tags v3 and v4; templates {{TEMPLATE_V3}}, {{TEMPLATE_V4}}, and {{TEMPLATE_V4_LEAN}} (version 4 with SNAPSHOT_FIDELITY_VOLUMES); actors dave (proxy port 8003) and erin (8004).
+images {{IMAGE_NAME}} with tags v3 and v4; templates {{TEMPLATE_V3}} and {{TEMPLATE_V4}}, which both keep SNAPSHOT_FIDELITY_MEMORY as their files came, and {{TEMPLATE_V4_LEAN}}, made only in the last step, which runs the version 4 image with SNAPSHOT_FIDELITY_VOLUMES; actors dave (proxy port 8003) and erin (8004).
 
 Commands
 kubectl ate update actor NAME --template TEMPLATE -a ATESPACE   (only while SUSPENDED)
@@ -23,6 +23,8 @@ volumes: [{name: data, durableDir: {}}]
 snapshotConfig: {preferredFidelity: SNAPSHOT_FIDELITY_VOLUMES | SNAPSHOT_FIDELITY_ROOTFS | SNAPSHOT_FIDELITY_MEMORY}
 
 Common causes
+- preferredFidelity in template-v3.yaml and template-v4.yaml is SNAPSHOT_FIDELITY_MEMORY, and that is right. Never tell the learner to change it there. Only template-v4-lean.yaml, in the last step, asks for SNAPSHOT_FIDELITY_VOLUMES.
+- "actor template not found" when suspending or waking an actor: its template was deleted. An actor finds its template by name, so creating the template again under the same name is enough. The actor keeps its volume and starts from the beginning.
 - "actor must be ACTOR_STATE_SUSPENDED to change its actor template": suspend the actor first.
 - "volumes differ between the current and the new actor template": the new template lacks the data volume or its mount, or names them differently.
 - HTTP 503 "no worker has room for the actor" after about five seconds: three actors are already running. Suspend one that is not in use.

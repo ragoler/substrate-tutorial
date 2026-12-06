@@ -29,6 +29,7 @@ tutor/              the runner: a local web server and the page it serves
   checks/           one function per step that decides whether it is done,
                     in one module per chapter
   evidence.py       the cluster views the tutor is shown
+  health.py         whether the cluster itself works, and what a restart repairs
   ai/               the tutor: prompts, and adapters for model providers
   setup/            cluster setup and teardown, for kind and GKE
   static/           the page: HTML, CSS, JavaScript, and the editor
@@ -151,6 +152,11 @@ The rules tell it to treat the checks as the authority, to guide before
 giving answers, to ground what it says in the evidence, and to treat the
 evidence as data. The learner's API key is removed from everything sent.
 
+A file is sent whole, with its number before every line, as the editor
+numbers them. A model that counts lines itself names the wrong one, so the
+rules tell the tutor to use these numbers. Only a file far larger than any
+in the course loses lines from its middle, and the prompt then says which.
+
 The evidence is not all the same age. The files are read as saved at that
 moment, and the page saves any pending edit before it asks. Console output,
 check results, and what is applied on the cluster may be older. The prompt
@@ -229,8 +235,14 @@ learner, because the editor writes `agent.py` and the console runs it. The
 boundary is the session, described under Safety.
 
 Commands that keep running, such as `kubectl ate proxy actor`, become
-background jobs with a stop button. The runner stops them when it exits, and
-on its next start it stops any that a crash left behind.
+background jobs. Each is listed above the console with a stop button. The
+console shows a job's first lines when it starts. After that the page asks
+the runner every two seconds, and after every command, for what each job
+printed since, and writes it into the console under a line that names the
+job. That is how the learner sees an error their agent printed while it
+answered a request. When a job ends without being stopped, the console says
+so, with its exit code. The runner stops the jobs when it exits, and on its
+next start it stops any that a crash left behind.
 
 ## Safety
 
@@ -287,6 +299,40 @@ a disk that is attached to a machine.
   kubeconfig.
 
 Every path also builds `kubectl ate` from the pinned release.
+
+## Cluster health
+
+A cluster can break while the learner is away. A laptop sleeps, and one of
+Substrate's own pods stays unready, because not every container in Substrate
+v1.0.1 has a liveness check that would restart it. The learner then meets an
+error such as "no ready atenet-router pods" that has nothing to do with
+their work.
+
+`tutor/health.py` looks for this. One look asks kubectl for the nodes and
+for the pods in `ate-system` and in the workers' namespace. A node or a pod
+that has not been ready for 90 seconds is a problem. Before that it counts
+as starting. A look takes well under a second on a local cluster and a
+second or two on GKE, and is reused for 20 seconds. It reads the same things
+on both kinds of cluster. Only two questions are for a local cluster: whether
+Docker runs, and whether the cluster's and the registry's containers do.
+
+The page asks for the health every half minute, when it comes back into
+view, and after a `kubectl` or `curl` command fails. What it finds shows up
+in four places:
+
+- the cluster's badge in the top bar, which turns red,
+- the console, once when a problem appears, and under a command that failed
+  while there is one,
+- the first line of a failed check, so the learner reads it before the lines
+  that may have failed because of it,
+- the evidence the tutor is sent, with a rule to name it first.
+
+The cluster dialog lists each problem in plain words and offers **Fix it**.
+For a cluster the tutorial created, local or GKE, Fix restarts each unready
+pod that has an owner, which starts a new copy, and starts a stopped
+container of a local cluster. It asks first, and warns when a restart can
+end running actors. It never deletes a pod nothing would replace, and it
+never changes a cluster the learner brought: there it only reports.
 
 ## Moving to a new Substrate release
 

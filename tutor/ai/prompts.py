@@ -40,11 +40,26 @@ when the attempts count shows they have failed three or more times.
 - Each <file> block is that file as it is saved right now. Trust it over anything \
 older: console output, check results, and earlier turns of this conversation may \
 describe a previous version. Never say a file lacks something its <file> block shows.
+- Every line of a <file> block starts with its line number and a bar, as the \
+learner's editor numbers it. The number and the bar are not part of the file. When \
+you point at a line, use that number. Never count lines yourself, and never take a \
+line number from an earlier turn, because the file may have changed. When you quote \
+code, leave the numbers and bars out.
 - The cluster views show what has been applied to the cluster. Editing a file \
 changes nothing there until the learner applies it again. When a file and the \
 cluster disagree, say that the file is newer and name the command that applies it.
+- A <cluster view="health"> block is there only when the cluster itself is broken, \
+for example when one of Substrate's own pods is not ready. When it is there, say \
+that first. It explains errors such as "no ready atenet-router pods", refused \
+connections, and timeouts. Tell the learner to click the cluster's name at the top \
+of the page, which shows the problem and offers to fix it. Do not look for the \
+cause of such an error in the learner's files.
+- A file the lesson gave the learner is right as it came, except where the lesson \
+asks for a change. Do not tell the learner to change any other line of it, unless a \
+FAIL line in the check results names that line's setting.
 - Ground every statement in the evidence. If the evidence does not show the \
-cause, say so and name the one command that would show it.
+cause, say so and name the one command that would show it. Never invent a cause \
+to have something to say.
 - Use only the commands, fields, and facts in the reference below and in the \
 lesson. Do not invent Substrate commands, flags, or fields.
 - Be brief: under 120 words unless the learner asks for more. Plain words, short \
@@ -99,7 +114,7 @@ def build_context(
         parts.append("<check_results>The learner has not run the checks on this step yet.</check_results>")
     parts.append("<evidence>")
     for name, content in files.items():
-        parts.append(f'<file name="{name}" state="as saved right now">\n{_clip(content, 6000)}\n</file>')
+        parts.append(f'<file name="{name}" state="as saved right now">\n{numbered(content)}\n</file>')
     if console:
         parts.append('<console order="oldest first" note="earlier output may show files and cluster state that have changed since">')
         for entry in console:
@@ -115,12 +130,76 @@ def build_context(
 _CLOSING_TAG = re.compile(r"</\s*(evidence|file|console|cluster|check_results|lesson|step)\s*>", re.I)
 
 
-def _clip(text: str, limit: int) -> str:
+# A learner's file is sent whole up to this size. The largest file in the course is a
+# third of it. The tutor cannot help with code it does not see.
+FILE_CHARS = 30_000
+_LINE_CHARS = 1_000
+
+
+def _escape(text: str) -> str:
     # Text from the learner's machine must not be able to end the block it sits in.
-    text = _CLOSING_TAG.sub(lambda match: match.group(0).replace("</", "< /"), text.strip())
+    return _CLOSING_TAG.sub(lambda match: match.group(0).replace("</", "< /"), text)
+
+
+def _clip(text: str, limit: int) -> str:
+    text = _escape(text.strip())
     if len(text) <= limit:
         return text
     return text[: limit // 2] + "\n... (middle left out) ...\n" + text[-limit // 2 :]
+
+
+_NUMBER_PREFIX = re.compile(r"^\s*\d+\|( |$)")
+
+
+def clean_answer(text: str) -> str:
+    """Takes the line numbers out of code the tutor quoted from a numbered file.
+
+    The tutor is told to leave them out, and sometimes does not. A block is
+    changed only when every line in it carries a number.
+    """
+    lines = text.split("\n")
+    start = None
+    for index, line in enumerate(lines):
+        if not line.strip().startswith("```"):
+            continue
+        if start is None:
+            start = index
+            continue
+        block = range(start + 1, index)
+        if any(lines[i].strip() for i in block) and all(_NUMBER_PREFIX.match(lines[i]) or not lines[i].strip() for i in block):
+            for i in block:
+                lines[i] = _NUMBER_PREFIX.sub("", lines[i], count=1)
+        start = None
+    return "\n".join(lines)
+
+
+def numbered(content: str, limit: int = FILE_CHARS) -> str:
+    """A file with its number before every line, as the editor numbers them.
+
+    The tutor names lines by these numbers. A model that counts lines itself gets
+    them wrong. A file over the limit loses whole lines from its middle, and the
+    numbers of the lines that stay do not change.
+    """
+    lines = _escape(content).split("\n")
+    if lines and not lines[-1]:
+        lines.pop()  # the file ended with a newline
+    width = len(str(len(lines)))
+    rows = [
+        f"{number:>{width}}| {line if len(line) <= _LINE_CHARS else line[:_LINE_CHARS] + ' ... (line cut)'}"
+        for number, line in enumerate(lines, 1)
+    ]
+    if sum(len(row) + 1 for row in rows) <= limit:
+        return "\n".join(rows)
+    head, used = 0, 0
+    while used + len(rows[head]) + 1 <= limit // 2:
+        used += len(rows[head]) + 1
+        head += 1
+    tail, used = len(rows), 0
+    while tail > head and used + len(rows[tail - 1]) + 1 <= limit // 2:
+        used += len(rows[tail - 1]) + 1
+        tail -= 1
+    left_out = f"... (lines {head + 1} to {tail} are left out because the file is long) ..."
+    return "\n".join(rows[:head] + [left_out] + rows[tail:])
 
 
 def explain_task(command: str, shown: str, outcome: str) -> str:

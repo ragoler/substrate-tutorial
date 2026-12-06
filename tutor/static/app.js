@@ -671,6 +671,7 @@ async function runCommand(text) {
     return;
   }
   let job = null;
+  let failed = false;
   try {
     await readEvents(response, (event) => {
       // Also for a background command: the input waits until its first lines are shown.
@@ -679,10 +680,18 @@ async function runCommand(text) {
         job = event.job.id;
       }
       else if (event.type === "out") consoleWrite(event.data);
-      else if (event.type === "exit" && event.code !== 0) consoleWrite(`(exit code ${event.code})\n`, "err");
-      else if (event.type === "background") {
+      else if (event.type === "exit" && event.code !== 0) {
+        consoleWrite(`(exit code ${event.code})\n`, "err");
+        failed = true;
+      } else if (event.type === "background") {
+        failed = !event.job.running && event.job.exit_code !== 0;
+        if (event.job.running) {
+          // Its first lines are on screen. What it prints later is shown from here on.
+          shownOutput.set(jobKey(event.job), event.job.printed);
+          watchedJobs.set(jobKey(event.job), event.job);
+        }
         consoleWrite(event.job.running
-          ? "(running in the background; stop it with the button above the console)\n"
+          ? "(running in the background; what it prints from now on appears here; stop it with its button above the console)\n"
           : `(exited with code ${event.job.exit_code})\n`, "note");
       }
     });
@@ -691,7 +700,12 @@ async function runCommand(text) {
   } finally {
     if (job) offerExplanation({ command, job });
     setRunning(null);
+    // A request to the agent may have made it print something, such as an error. Show that
+    // right under the command, and look once more for what arrives a moment later.
     refreshJobs();
+    setTimeout(refreshJobs, 700);
+    // kubectl, and curl to an actor's proxy, fail when the cluster itself is broken.
+    if (failed && /^(kubectl|curl)\b/.test(command)) noteClusterTrouble();
   }
 }
 
@@ -715,33 +729,99 @@ $("console-stop").addEventListener("click", async () => {
   if (state.running) await api(`/api/jobs/${state.running}`, { method: "DELETE" });
 });
 
-async function refreshJobs() {
+// Background programs ---------------------------------------------------------
+//
+// A program such as the agent or an actor's proxy keeps running after its
+// first lines are shown. The page looks at the running ones every few seconds
+// and after every command, and writes what they printed since into the console.
+
+// Names one run of a program. The runner numbers its commands from 1 again when it restarts.
+const jobKey = (job) => `${job.id}:${job.started}`;
+// For each background program, how much of its output the console has shown.
+const shownOutput = new Map();
+// The background programs that were running at the last look.
+const watchedJobs = new Map();
+// The ones the learner stopped, so that their end is not reported as a surprise.
+const stoppedJobs = new Set();
+
+// Writes what a background program printed since the last look. Returns how it is doing now.
+async function showNewOutput(job) {
+  const key = jobKey(job);
+  let detail;
+  try {
+    detail = await api(`/api/jobs/${job.id}?after=${shownOutput.get(key) || 0}`);
+  } catch (_) {
+    return null;
+  }
+  if (jobKey(detail) !== key) return null;
+  shownOutput.set(key, detail.printed);
+  if (detail.output) {
+    consoleWrite(`${job.command} printed:\n`, "note");
+    consoleWrite(detail.output, "background");
+  }
+  return detail;
+}
+
+async function lookAtJobs() {
   let jobs;
   try {
     jobs = (await api("/api/jobs")).jobs;
   } catch (_) {
     return;
   }
+  // Not into the middle of a command that is still printing. It is shown when that command ends.
+  if (!state.running) {
+    const running = new Set(jobs.map(jobKey));
+    for (const [key, job] of [...watchedJobs]) {
+      if (running.has(key)) continue;
+      const detail = await showNewOutput(job);
+      watchedJobs.delete(key);
+      shownOutput.delete(key);
+      if (stoppedJobs.delete(key)) consoleWrite(`(stopped: ${job.command})\n`, "note");
+      else if (detail) {
+        consoleWrite(`(${job.command} stopped running, with exit code ${detail.exit_code})\n`, "err");
+        if (job.command.startsWith("kubectl")) noteClusterTrouble();
+      }
+    }
+    for (const job of jobs) {
+      const key = jobKey(job);
+      // A program this page did not start, or started before a reload: show only what comes from now on.
+      if (!shownOutput.has(key)) shownOutput.set(key, job.printed);
+      else if (job.printed > shownOutput.get(key)) await showNewOutput(job);
+      watchedJobs.set(key, job);
+    }
+  }
   const holder = $("jobs");
   holder.replaceChildren();
   for (const job of jobs) {
     const chip = element("span", "job");
     const name = element("span", "name", job.command);
-    name.title = "Show its output";
-    name.addEventListener("click", async () => {
+    const all = element("button", "", "output");
+    all.title = "Show everything this program has printed";
+    all.addEventListener("click", async () => {
       const detail = await api(`/api/jobs/${job.id}`);
-      consoleWrite(`--- output of: ${detail.command}\n${detail.output || "(nothing yet)\n"}---\n`, "note");
+      consoleWrite(`--- output of: ${detail.command}\n`, "note");
+      consoleWrite(detail.output || "(nothing yet)\n", "background");
+      consoleWrite("---\n", "note");
       output.scrollTop = output.scrollHeight;
     });
     const stop = element("button", "", "stop");
     stop.addEventListener("click", async () => {
+      stoppedJobs.add(jobKey(job));
       await api(`/api/jobs/${job.id}`, { method: "DELETE" });
-      consoleWrite(`(stopped: ${job.command})\n`, "note");
       refreshJobs();
     });
-    chip.append(name, stop);
+    chip.append(name, all, stop);
     holder.append(chip);
   }
+}
+
+// One look at a time, so that nothing is written twice.
+let jobsLook = Promise.resolve();
+
+function refreshJobs() {
+  jobsLook = jobsLook.then(lookAtJobs, lookAtJobs);
+  return jobsLook;
 }
 
 // Checks, hints, solutions ------------------------------------------------------
@@ -941,7 +1021,13 @@ function openSetup() {
   for (const [id, value] of [["gke-project", state.defaults.gke_project], ["gke-location", state.defaults.gke_zone], ["gke-cluster", state.defaults.gke_cluster]]) {
     if (!$(id).value) $(id).value = value || "";
   }
+  $("setup-title").textContent = state.cluster.mode ? "Your cluster" : "Set up a cluster";
+  $("setup-intro").textContent = state.cluster.mode
+    ? "To move the course to another cluster, choose where:"
+    : "The course runs on a real cluster with Agent Substrate installed. Choose where.";
   dialog.showModal();
+  state.healthNote = "";
+  refreshHealth({ fresh: true });
   if (state.setup.running) {
     // A setup is still going from before the page was reopened. Pick it up.
     followSetup(() => api("/api/setup/events", { raw: true }), state.setup.kind === "teardown" ? "The cluster is gone." : "Your cluster is ready.");
@@ -1191,9 +1277,7 @@ function applyState(data) {
   state.cluster = data.cluster;
   state.instance = data.instance;
   $("substrate-version").textContent = data.substrate_version;
-  const badge = $("cluster-badge");
-  badge.textContent = state.cluster.mode ? `Cluster: ${describeCluster()}` : "No cluster yet";
-  badge.classList.toggle("missing", !state.cluster.mode);
+  renderHealth();
   $("tutor-model").textContent = state.tutor.available ? `· ${state.tutor.model}` : "· hints only";
   renderOutline();
   if (state.view === "map") renderMap();
@@ -1202,6 +1286,150 @@ function applyState(data) {
 
 async function refreshState() {
   return applyState(await api("/api/state"));
+}
+
+// The cluster's health ----------------------------------------------------------
+//
+// A cluster can break while the learner is away: a laptop sleeps, and one of
+// Substrate's own pods stays unready. The page asks the runner how the cluster
+// is every half minute, when the page comes back into view, and when a command
+// fails. It says what it finds in the badge, in the console, and in the
+// cluster dialog, which also offers to fix it.
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const WHERE_TO_FIX = "Click the cluster's name at the top of the page";
+
+// Asks the runner. With `quiet` the caller writes its own note to the console.
+async function refreshHealth({ fresh = false, quiet = false } = {}) {
+  if (!state.cluster || !state.cluster.mode) {
+    state.health = null;
+    renderHealth();
+    return null;
+  }
+  let health;
+  try {
+    health = await api(`/api/cluster/health${fresh ? "?fresh=true" : ""}`);
+  } catch (_) {
+    return state.health;
+  }
+  state.health = health;
+  renderHealth();
+  // Said once, where the learner is looking, when a problem appears and when it is gone.
+  // A pod that was just restarted and is still starting is neither.
+  if (!health.ok && !state.troubleSaid) {
+    state.troubleSaid = true;
+    if (!quiet) {
+      consoleWrite(`The cluster has a problem: ${health.problems[0].what} ${WHERE_TO_FIX} to ${health.fixable ? "fix it" : "see what to do"}.\n`, "err");
+    }
+  } else if (health.ok && !health.settling.length && state.troubleSaid) {
+    state.troubleSaid = false;
+    consoleWrite("The cluster is working again.\n", "note");
+  }
+  return health;
+}
+
+// After something failed that goes through the cluster: says so when the cluster is the likely cause.
+async function noteClusterTrouble() {
+  const health = await refreshHealth({ fresh: true, quiet: true });
+  if (!health || health.ok) return;
+  consoleWrite(
+    `That may have failed because the cluster has a problem, not because of your work: ${health.problems[0].what} `
+    + `${WHERE_TO_FIX} to ${health.fixable ? "fix it" : "see what to do"}.\n`,
+    "err",
+  );
+}
+
+function renderHealth() {
+  const badge = $("cluster-badge");
+  const mode = state.cluster && state.cluster.mode;
+  const health = mode ? state.health : null;
+  const trouble = Boolean(health && !health.ok);
+  const starting = Boolean(health && health.ok && health.settling.length);
+  badge.textContent = mode ? `Cluster: ${describeCluster()}${trouble ? " · problem" : starting ? " · starting" : ""}` : "No cluster yet";
+  badge.classList.toggle("missing", !mode);
+  badge.classList.toggle("trouble", trouble);
+  badge.title = trouble ? `${health.problems[0].what} Click to see it.` : "Cluster setup";
+  const panel = $("cluster-health");
+  // No look was taken while a cluster is being created or deleted.
+  panel.hidden = !health || !health.checked;
+  if (panel.hidden) return;
+  panel.replaceChildren();
+  panel.classList.toggle("trouble", trouble);
+  if (trouble) {
+    panel.append(element("p", "", health.problems.length === 1 ? "Your cluster has a problem." : "Your cluster has problems."));
+    const list = element("ul");
+    for (const problem of health.problems) {
+      const item = element("li");
+      item.append(element("strong", "", problem.what));
+      if (problem.detail) item.append(element("span", "", problem.detail));
+      if (problem.fix) item.append(element("em", "", `Fix: ${problem.fix}`));
+      else if (problem.advice) item.append(element("em", "", problem.advice));
+      list.append(item);
+    }
+    panel.append(list);
+  } else if (starting) {
+    panel.append(element("p", "", `Your cluster is starting. Not ready yet: ${health.settling.join(", ")}.`));
+  } else {
+    panel.append(element("p", "ok", "Your cluster is working: everything the course needs on it is running."));
+  }
+  const buttons = element("div", "health-buttons");
+  if (health.fixable) {
+    const fix = element("button", "primary", "Fix it");
+    fix.disabled = Boolean(state.fixing);
+    fix.addEventListener("click", fixCluster);
+    buttons.append(fix);
+  }
+  const again = element("button", "ghost", "Check again");
+  again.disabled = Boolean(state.fixing);
+  again.addEventListener("click", async () => {
+    state.healthNote = "";
+    await refreshHealth({ fresh: true });
+  });
+  buttons.append(again);
+  if (state.healthNote) buttons.append(element("span", "health-note", state.healthNote));
+  panel.append(buttons);
+}
+
+async function fixCluster() {
+  const fixes = state.health.problems.filter((problem) => problem.fix);
+  const endsActors = fixes.some((problem) => problem.ends_actors);
+  const confirmed = await ask({
+    title: "Fix the cluster?",
+    message: `${fixes.map((problem) => problem.fix).join("\n")}\n\n${endsActors
+      ? "Actors that are running may crash. kubectl ate revert actor NAME brings one back from its last snapshot."
+      : "Your actors and what they saved are kept."}`,
+    confirm: "Fix it",
+  });
+  if (!confirmed) return;
+  state.fixing = true;
+  state.healthNote = "Working...";
+  renderHealth();
+  try {
+    const { done } = await api("/api/cluster/fix", { method: "POST", body: {} });
+    for (const line of done) consoleWrite(`Cluster: ${line}\n`, "note");
+    state.healthNote = "Waiting for the cluster to be ready again...";
+    renderHealth();
+    // A restarted pod has a minute and a half to become ready before it counts as a problem
+    // again, and a cluster whose container was started needs about as long to answer.
+    const started = Date.now();
+    let outcome = "The restart did not help. See what the cluster reports above.";
+    while (Date.now() - started < 4 * 60 * 1000) {
+      await sleep(3000);
+      const health = await refreshHealth({ fresh: true });
+      if (!health) continue;
+      if (health.ok && !health.settling.length) {
+        outcome = "Fixed. The cluster is working again.";
+        break;
+      }
+      if (!health.ok && Date.now() - started > 150 * 1000) break;
+    }
+    state.healthNote = outcome;
+  } catch (err) {
+    state.healthNote = err.message;
+  } finally {
+    state.fixing = false;
+    renderHealth();
+  }
 }
 
 $("check-button").addEventListener("click", checkWork);
@@ -1242,7 +1470,13 @@ for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio
     await showMap();
     if (data.setup.running) openSetup();
     refreshJobs();
-    setInterval(refreshJobs, 4000);
+    setInterval(refreshJobs, 2000);
+    refreshHealth();
+    setInterval(() => refreshHealth(), 30000);
+    // A laptop that slept is where clusters break. Look as soon as the page is in view again.
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshHealth({ fresh: true });
+    });
   } catch (err) {
     if (session) showSignedOut(`The page could not start: ${err.message}`);
   }

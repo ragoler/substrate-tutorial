@@ -129,6 +129,11 @@ def test_a_new_version_wants_dave_moved_with_his_note(world):
     assert _failed(checks.run("a_new_version", config.Settings())) == ["dave has talked since the move, so there is a conversation on his volume"]
     world["replies"][("dave", "/state")] = (200, {"notes": 1, "messages": 2, "answered_since_start": 1})
     assert checks.run("a_new_version", config.Settings()).passed
+    # The file comes asking for a memory snapshot. A template that asks for less is caught here, not a step later.
+    world["templates"][config.TEMPLATE_V4] = _template(config.TEMPLATE_V4, fidelity="SNAPSHOT_FIDELITY_VOLUMES")
+    results = checks.run("a_new_version", config.Settings())
+    assert _failed(results) == [f"Template {config.TEMPLATE_V4} saves memory, as template-v4.yaml came"]
+    assert "put the line back" in next(r for r in results if not r.ok).detail
 
 
 def test_snapshot_kinds_wants_a_cold_boot_with_the_conversation_kept(world):

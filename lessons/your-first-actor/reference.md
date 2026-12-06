@@ -32,4 +32,5 @@ Common causes
 - Template ERROR or rejected: image not pinned by digest, image cannot be pulled, missing resources.limits, or the wake-up probe never answered 200 because the program does not listen on port 80.
 - Actor CRASHED: the wake-up failed. kubectl ate revert actor returns it to SUSPENDED.
 - curl "connection refused" on 8000 or 8001: the proxy for that actor is not running.
+- "no ready atenet-router pods in ate-system", or kubectl that cannot reach the server: the cluster itself has a problem, not the learner's work. One of Substrate's pods can stay unready after the machine slept. The cluster's name at the top of the page turns red, and clicking it shows the problem and offers to fix it. Send the learner there. Do not look for a cause in their files.
 - Code changes do not show up on the cluster: the image was not rebuilt and pushed, or the template still names the old digest.

@@ -43,7 +43,8 @@ docker push {{REGISTRY}}/{{IMAGE_NAME}}:v4
 
 `template-v4.yaml` is open in the editor. It is the version 3 template with
 two blanks: its **name**, `{{TEMPLATE_V4}}`, and the **image**, the digest
-name of version 4.
+name of version 4. Leave the rest as it is, also the last line,
+`SNAPSHOT_FIDELITY_MEMORY`. The next step is about that line.
 
 ```console
 docker inspect --format '{{index .RepoDigests 0}}' {{REGISTRY}}/{{IMAGE_NAME}}:v4

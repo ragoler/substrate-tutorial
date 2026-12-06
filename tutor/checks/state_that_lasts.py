@@ -217,8 +217,20 @@ def keep_the_conversation(settings: Settings) -> Results:
 @check("a_new_version")
 def a_new_version(settings: Settings) -> Results:
     results = Results()
-    if not _template(results, settings, config.TEMPLATE_V4, "v4", "template-v4.yaml"):
+    template = _template(results, settings, config.TEMPLATE_V4, "v4", "template-v4.yaml")
+    if not template:
         return results
+    # The file comes with this line, and the next step compares this template with a leaner one.
+    fidelity = (template.get("snapshotConfig") or {}).get("preferredFidelity")
+    results.expect(
+        f"Template {config.TEMPLATE_V4} saves memory, as template-v4.yaml came",
+        fidelity == "SNAPSHOT_FIDELITY_MEMORY",
+        f"It asks for {fidelity}. Version 4 keeps preferredFidelity: SNAPSHOT_FIDELITY_MEMORY. The leaner kind gets a "
+        "template of its own in the next step. A template cannot be changed, so: suspend dave, delete the template with "
+        f"kubectl ate delete actor-template {config.TEMPLATE_V4} -a {config.ATESPACE}, put the line back in "
+        "template-v4.yaml, create the template again, and send dave a message to wake him. He finds his template by "
+        "name and keeps his volume.",
+    )
     registry = settings.registry or config.KIND_REGISTRY
     v4 = cluster.pushed_image("v4", registry)
     results.expect(

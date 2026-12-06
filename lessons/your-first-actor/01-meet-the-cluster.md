@@ -71,6 +71,10 @@ absent.
 There are no workers in the list. Workers run in a namespace of their own,
 and you create them a few steps from now.
 
+The tutorial keeps an eye on these parts for you. If one stops working, for
+example after your machine slept for a few days, the cluster's name at the
+top of the page turns red. Click it to see what is wrong and to fix it.
+
 Substrate has its own command line, a `kubectl` plugin called `kubectl ate`.
 Ask it for the list of **atespaces**:
 

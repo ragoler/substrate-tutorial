@@ -50,6 +50,10 @@ Send it a message:
 curl -X POST localhost:{{LOCAL_AGENT_PORT}}/chat -d '{"message": "hello"}'
 ```
 
+While the agent runs, it is listed above the console. What it prints from
+then on appears in the console too. If a request fails, the error your agent
+printed is there, under the command that caused it.
+
 After you change the code, stop the running agent with the **stop** button
 next to it above the console, and start it again.
 

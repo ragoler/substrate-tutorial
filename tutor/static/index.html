@@ -124,8 +124,9 @@ limitations under the License.
   </main>
 
   <dialog id="setup-dialog" class="dialog">
-    <h2>Set up a cluster</h2>
-    <p class="dialog-intro">The course runs on a real cluster with Agent Substrate installed. Choose where.</p>
+    <h2 id="setup-title">Set up a cluster</h2>
+    <div id="cluster-health" class="cluster-health" hidden></div>
+    <p class="dialog-intro" id="setup-intro">The course runs on a real cluster with Agent Substrate installed. Choose where.</p>
     <div class="choices" id="setup-choices">
       <label class="choice"><input type="radio" name="setup-mode" value="kind" checked>
         <div><strong>On this machine</strong><span>A small cluster inside Docker. Free. Takes about five minutes.</span></div></label>

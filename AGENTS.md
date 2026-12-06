@@ -53,7 +53,8 @@ Do these before you say the work is done:
    - the three ways to get a cluster, and what each creates,
    - what the tutor does, and what Settings offers,
    - where files live, and what cleaning up deletes,
-   - what has been verified and what has not, under "Status",
+   - what has been verified and what has not, on a local cluster and on
+     GKE, under "Status",
    - the commands under "Working on the tutorial".
 3. Retake `docs/images/page.png` or `docs/images/map.png` if the page no
    longer looks like them.
@@ -61,6 +62,26 @@ Do these before you say the work is done:
    and the progress list at the top of [plan.md](plan.md) if you finished
    something the plan names.
 5. Update this file if a command or a rule in it changed.
+
+## Both kinds of cluster
+
+The tutorial creates two kinds of cluster: a local one, with kind, and one
+on GKE. **Every change must work on both.**
+
+- Do not rely on something only one of them has. A local cluster has Docker
+  on the learner's machine, one node, a registry at `localhost:5001`, and
+  `linux/arm64` or `linux/amd64` after the machine. GKE has several nodes
+  that come and go, an Artifact Registry repository, and slower answers.
+- Read the cluster through `kubectl` and `kubectl ate`, which work on both.
+  Ask Docker about the cluster only when `settings.cluster` is `kind`.
+- A change that touches the cluster, a check, a lesson's commands, or setup
+  is verified on both before you say it is done. Unit tests for it use data
+  from both where they differ.
+- Creating a GKE cluster costs money and needs a clear request, as
+  "Security considerations" says. If you may not create one, say plainly
+  that the change was not verified on GKE, and record it under "Status" in
+  the README.
+- A cluster the learner brought is only read, never changed.
 
 ## Code guidelines
 

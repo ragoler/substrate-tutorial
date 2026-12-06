@@ -67,6 +67,17 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .progress i.current { outline: 2px solid var(--accent); outline-offset: 1px; }
 .badge { font-size: 13px; border-radius: 999px; padding: 3px 11px; background: var(--wash); }
 .badge.missing { background: var(--warn-wash); border-color: #e2c275; }
+.badge.trouble { background: #fdecea; border-color: #e3a49c; color: var(--bad); font-weight: 600; }
+.cluster-health { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0 14px; font-size: 14px; }
+.cluster-health.trouble { background: #fdf3f1; border-color: #e3a49c; }
+.cluster-health p { margin: 0 0 8px; }
+.cluster-health p.ok::before { content: "\2713  "; color: var(--good); font-weight: 700; }
+.cluster-health ul { margin: 0 0 10px; padding-left: 18px; }
+.cluster-health li { margin-bottom: 6px; }
+.cluster-health li span { display: block; color: var(--muted); font-size: 13px; }
+.cluster-health li em { display: block; font-style: normal; }
+.health-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.health-note { color: var(--muted); font-size: 13px; }
 
 .chapter-nav { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .chapter-title { font-weight: 600; white-space: nowrap; }
@@ -172,6 +183,7 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .console-output .dim { color: #66758a; }
 .console-output .err { color: #ff9c8f; }
 .console-output .note { color: #d9c27a; }
+.console-output .background { color: #b9c6d6; }
 .console-output .explain { border: none; background: none; padding: 0; margin: 2px 0 6px; font: inherit; color: #8c9bb0; text-decoration: underline dotted; }
 .console-output .explain:hover { color: var(--console-ink); }
 .console-input { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid #232c38; }
@@ -180,7 +192,7 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .console-input button { color: var(--ink); }
 .jobs { display: flex; gap: 6px; flex-wrap: wrap; text-transform: none; letter-spacing: 0; }
 .job { display: inline-flex; align-items: center; gap: 6px; background: #1d2835; border: 1px solid #2f3d4f; border-radius: 999px; padding: 1px 4px 1px 9px; font: 12px var(--mono); color: var(--console-ink); max-width: 100%; }
-.job .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; cursor: pointer; }
+.job .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .job::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #4fd08a; flex: none; }
 .job button { border: none; background: #33445a; color: var(--console-ink); border-radius: 999px; padding: 0 8px; font-size: 11px; }
 

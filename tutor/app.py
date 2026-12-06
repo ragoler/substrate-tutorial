@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, checks, cluster, config, evidence, lessons, modelaccess, progress, workspace
+from . import ai, checks, cluster, config, evidence, health, lessons, modelaccess, progress, workspace
 from .ai import Message, TutorError, prompts
 from .config import Settings
 from .runner import JobManager, parse, port_in_use
@@ -37,6 +37,12 @@ from .setup import SetupRun, gke, kind
 from .setup import Step as SetupStep
 
 SESSION_HEADER = "X-Tutor-Session"
+# The first line of a failed check when the cluster itself is broken, and what the learner is told to do.
+CLUSTER_WORKS = "The cluster is working"
+CLUSTER_TROUBLE = (
+    "This is a problem with the cluster, not with your work. What failed may have failed only because of it. "
+    "Click the cluster's name at the top of the page to fix it, then try again."
+)
 # The page says which version of itself it is, so a page that was left open
 # across an update of the tutorial is told to reload.
 PAGE_HEADER = "X-Tutor-Page"
@@ -542,8 +548,12 @@ def create_app(
             if command.background:
                 # Show the first lines, such as the port the proxy opened, then return.
                 await job.wait(1.5)
-                yield {"type": "out", "data": job.output}
-                yield {"type": "background", "job": job.summary()}
+                # The page shows what the command prints from here on by asking for it, from the
+                # position in this summary. Nothing runs between these two lines, so they agree.
+                text, _ = job.output_after(0)
+                summary = job.summary()
+                yield {"type": "out", "data": text}
+                yield {"type": "background", "job": summary}
                 return
             async for kind_, data in job.stream():
                 if kind_ == "out":
@@ -558,11 +568,13 @@ def create_app(
         return {"jobs": [job.summary() for job in jobs.running_background()]}
 
     @app.get("/api/jobs/{job_id}")
-    async def get_job(job_id: str):
+    async def get_job(job_id: str, after: int | None = None):
+        """A command and its output: all of it, or with `after`, what it printed after that position."""
         job = jobs.get(job_id)
         if not job:
             raise HTTPException(404, "no such job")
-        return {**job.summary(), "output": job.output[-20000:]}
+        text, _ = job.output_after(max(after or 0, 0))
+        return {**job.summary(), "output": text[-20000:]}
 
     @app.delete("/api/jobs/{job_id}")
     async def stop_job(job_id: str):
@@ -588,12 +600,23 @@ def create_app(
         saved = progress.load()
         if results.passed:
             note_finished(chapter, saved)
-        last_results[step.key] = results.as_dicts()
+        shown = results.as_dicts()
+        if step.needs_cluster and not results.passed:
+            # The step may have failed for a reason that is not the learner's work. Say that first.
+            found = await asyncio.to_thread(health.current, settings, True)
+            if not found.ok:
+                shown.insert(0, {"label": CLUSTER_WORKS, "ok": False, "detail": f"{found.text()}\n{CLUSTER_TROUBLE}"})
+        last_results[step.key] = shown
         remember()
-        return {"passed": results.passed, "results": results.as_dicts(), "attempts": entry["attempts"]}
+        return {"passed": results.passed, "results": shown, "attempts": entry["attempts"]}
 
     async def tutor_context(chapter: lessons.Chapter, step: lessons.Step, values: dict[str, str], settings: Settings) -> str:
         views = await asyncio.to_thread(evidence.collect, step) if settings.cluster else {}
+        if settings.cluster and step.needs_cluster:
+            found = await asyncio.to_thread(health.current, settings, True)
+            if not found.ok:
+                # First, so the tutor reads it before the views a broken cluster may have left empty.
+                views = {"health": f"{found.text()}\n{CLUSTER_TROUBLE}", **views}
         return prompts.build_context(
             chapter_title=chapter.title,
             step_number=step.index + 1,
@@ -625,6 +648,7 @@ def create_app(
             text = await provider.generate(prompts.SYSTEM + "\n" + prompts.reference(taught, settings), _merge(messages))
         except TutorError as err:
             raise HTTPException(502, str(err)) from None
+        text = prompts.clean_answer(text)
         history.append(Message("user", remember_as))
         history.append(Message("tutor", text))
         remember()
@@ -667,6 +691,32 @@ def create_app(
         else:
             raise HTTPException(400, "Run a command in the console first.")
         return await ask_tutor(body.step, task, f"I asked you to explain this console command: {command}")
+
+    # The cluster's health ---------------------------------------------------------
+
+    @app.get("/api/cluster/health")
+    async def cluster_health(fresh: bool = False):
+        """Whether the cluster can do its work. The page asks every half minute, and after a command fails."""
+        settings = Settings.load()
+        current = setup["run"]
+        if not settings.cluster or (current and current.running):
+            # No cluster yet, or one that is being created or deleted right now.
+            return health.Health().as_dict()
+        found = await asyncio.to_thread(health.current, settings, fresh)
+        return found.as_dict()
+
+    @app.post("/api/cluster/fix")
+    async def cluster_fix():
+        """Restarts what is broken on a cluster the tutorial created."""
+        settings = Settings.load()
+        current = setup["run"]
+        if not settings.cluster or (current and current.running):
+            raise HTTPException(409, "There is no cluster to fix right now.")
+        try:
+            done = await asyncio.to_thread(health.fix, settings)
+        except health.NotAllowed as err:
+            raise HTTPException(409, str(err)) from None
+        return {"done": done}
 
     # Setup ----------------------------------------------------------------------
 

@@ -232,6 +232,8 @@ class Job:
         self._chunks: list[str] = []
         self._dropped = 0
         self._size = 0
+        # Every character the command has printed, also the ones no longer kept.
+        self._printed = 0
         self._changed = asyncio.Condition()
         self._process: asyncio.subprocess.Process | None = None
         self._pump_task: asyncio.Task | None = None
@@ -244,6 +246,16 @@ class Job:
     def output(self) -> str:
         return "".join(self._chunks)
 
+    def output_after(self, position: int) -> tuple[str, int]:
+        """What the command printed after `position`, and the position to ask from next time.
+
+        A position counts characters from the command's start. The page uses it
+        to show what a background program printed since it last looked.
+        """
+        kept = self.output
+        first_kept = self._printed - len(kept)
+        return kept[max(position - first_kept, 0) :], self._printed
+
     def summary(self) -> dict:
         return {
             "id": self.id,
@@ -252,6 +264,8 @@ class Job:
             "running": self.running,
             "exit_code": self.exit_code,
             "started": self.started,
+            # How much it has printed so far, as a position for output_after.
+            "printed": self._printed,
         }
 
     async def start(self, cwd: str) -> None:
@@ -270,6 +284,7 @@ class Job:
         async with self._changed:
             self._chunks.append(text)
             self._size += len(text)
+            self._printed += len(text)
             while self._size > _MAX_OUTPUT_CHARS and len(self._chunks) > 1:
                 self._size -= len(self._chunks.pop(0))
                 self._dropped += 1

@@ -88,8 +88,9 @@ done. The tutor then reads the check results, your files, your recent console
 commands, and the state of your cluster, and tells you what to look at next.
 You can also ask it questions. Every command you run in the console ends
 with an **Explain this** link, which asks the tutor what the command and its
-output mean. The tutor panel keeps the whole session, so you can scroll back
-to earlier steps.
+output mean. The tutor sees your files with their line numbers, so it can
+point at a line. The tutor panel keeps the whole session, so you can scroll
+back to earlier steps.
 
 The tutor is optional. Without a model you still get the checks and the
 hints the lesson authors wrote. **Settings** also lets you point the tutor at
@@ -98,6 +99,16 @@ any service with an OpenAI-compatible API, such as a local model.
 **Settings** is also where you change the port your agent uses when it runs
 on your own machine, 8080 unless you say otherwise. Change it if another
 program already has that port.
+
+The lessons use a few more ports on your machine, and these cannot be
+changed yet: 8000 to 8009 for the connections to your actors, 8090 for the
+front door you write in the last chapter, and 8100 and up for the actors it
+creates. If another program uses one of them, stop it while you do the
+course.
+
+A program you start in the console, such as your agent, keeps running. It
+is listed above the console with a stop button, and what it prints from then
+on appears in the console.
 
 What the tutor is sent stays between your machine and the model you chose.
 Your model credential is removed from everything sent to it.
@@ -157,7 +168,10 @@ To start the course over on the same cluster, delete `workspace/` and
 
 The five chapters are complete, and written for Substrate v1.0.1. Each was
 walked end to end on a local kind cluster, with Gemini reached through
-Vertex AI for both the tutor and the agent.
+Vertex AI for both the tutor and the agent. Those walks were done before
+the watch on the cluster, the console's handling of background programs,
+and the check on version 4's snapshot setting were added. Unit tests cover
+these, and each was tried by hand in a browser.
 
 The watch on the cluster and **Fix it** were tried on both kinds of cluster
 the tutorial creates. On a GKE cluster the router was made unready the way

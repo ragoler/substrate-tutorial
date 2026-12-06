@@ -17,6 +17,8 @@ cluster.
   a `reference.md` for the AI tutor.
 - `tutor/checks/` holds one function per step that decides whether the step
   is done, in one module per chapter.
+- `tutor/health.py` decides whether the cluster itself works, and restarts
+  what is broken on a cluster the tutorial created.
 - `tests/` holds the unit tests and `tests/e2e/walk.py`, which does every
   chapter the way a learner would.
 
@@ -138,6 +140,41 @@ on GKE. **Every change must work on both.**
 - A check that runs the learner's program gives it a stand-in for what it
   talks to: a stand-in model for `agent.py`, a stand-in `kubectl` for
   `frontdoor.py`. Such a check must never reach a real actor.
+- The lessons use fixed ports on this machine: 8000 to 8009 for actor
+  proxies, 8090 for the front door, 8100 and up for its actors. A walk from
+  a second copy of the tutorial uses the same ports. While the person's own
+  tutorial has proxies open, such a walk would send its messages to their
+  actors. Look at what listens on those ports first, and do not walk then.
+- To try something on the person's cluster, use objects of your own with
+  names the course does not use, and delete them when you are done. Do not
+  restart, stop, or break one of Substrate's own pods there. Break things
+  on a test cluster.
+
+## Code review
+
+When you are asked to review a change, read the diff and the files around
+it, not only the description. Report what you found, most serious first,
+each with the file, the line, and an input or a state that shows the
+problem. Say what you checked and what you did not. Look for:
+
+- **Wrong behaviour**, first of all in what can change or delete something:
+  `tutor/health.py`, `tutor/runner.py`, `tutor/setup/`, and the checks that
+  run the learner's program.
+- **A broken rule from this file.** The ones most often at risk: both kinds
+  of cluster, the allowlist of console commands, the three guards on every
+  route, credentials removed from what the tutor and the console show, and
+  no project ID, key, or personal path in any file.
+- **A lesson, a check, and a tutor reference that disagree.** What a lesson
+  tells the learner to do must pass its check, and the chapter's
+  `reference.md` must say the same. The tutor repeats what the reference
+  says, also when it is wrong or can be read two ways.
+- **A check that passes before the learner did the step**, or that fails for
+  a reason that is not the learner's work.
+- **A claim in README.md, docs/design.md, or plan.md that the code does not
+  keep**, above all under "Status".
+- **Tests that would still pass with the change taken out.**
+
+A review changes nothing unless you are asked to fix what you find.
 
 ## Security considerations
 

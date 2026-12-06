@@ -4,7 +4,105 @@ Status: **locked on 2026-11-28.** The decisions are listed in
 [section 8](#8-decisions). One was left open on purpose: how to present the
 topics that cannot be done from the page.
 
-Progress:
+## Context for a reviewer
+
+Read this first if you are new to the project. It says what the project is
+for, what was decided and why, and where a mistake would cost the most.
+[README.md](README.md) is what a learner is told,
+[docs/design.md](docs/design.md) is how the pieces work, and
+[AGENTS.md](AGENTS.md) holds the rules for a change and for a review.
+
+### The goal
+
+Teach Agent Substrate to someone who knows Python and nothing about
+Substrate, Kubernetes, or containers, by having them build one thing on a
+real cluster. The learner writes a chat agent, runs it as a Substrate actor,
+and grows it chapter by chapter: memory that survives a suspend, a real
+model behind a locked-down network, files on a volume, save points and
+copies, and a service that runs one actor per user.
+
+The project is meant to be offered to the Agent Substrate organization as
+its tutorial. That shapes the code: it has to be small enough for one
+contributor to understand and defend line by line, and it follows that
+project's rules for contributions made with AI.
+
+### What the learner gets
+
+One local web page with four parts: the lesson, an editor for their files, a
+console, and an AI tutor. Each step explains one idea, asks for one small
+thing, and has a check. The page runs on the learner's own machine and talks
+to a real cluster: a local one the tutorial creates with kind, a GKE cluster
+it creates in the learner's Google Cloud project, or one the learner
+brought.
+
+### Decisions that shape the code
+
+| Decision | Why |
+|---|---|
+| A real cluster, never a simulation | The learner should meet Substrate's real behaviour and real errors. It also means the tutorial inherits every fault a real cluster can have |
+| One Substrate release per checkout, pinned in `tutor/config.py` | Lessons, checks, and the tutor's reference are written for exactly one release. Nothing has to hold for two |
+| Every behaviour a lesson teaches is confirmed on a cluster first | Substrate's documents are sometimes wrong, and a lesson that is wrong costs the learner an evening |
+| Plain code decides whether a step is done. The tutor never does | A model's judgement is not repeatable. The course must also work with the tutor turned off |
+| The tutor is told only what it needs, per chapter, and is grounded in evidence | It repeats what its reference says, also when the reference is wrong or unclear. It once told a learner to change a correct line for that reason |
+| The console is an allowlist, not a shell | It keeps a learner on the path and prevents accidents. It is not a security boundary: the editor already lets the learner run their own code |
+| A check that runs the learner's program gives it a stand-in for what it talks to | A check must never send a message to a real actor or change the real cluster |
+| The runner listens on this machine only, checks `Host` and `Origin`, and needs a session header | The page can run commands and write files as the learner. Nothing else on the machine or the network may |
+| Credentials are removed from what the tutor is sent and what the console shows. Machine-specific values live in a git-ignored `.env` | The repository is public, and the tutor is an outside service |
+| Gemini by default, through the learner's Google Cloud sign-in or an API key. Any OpenAI-compatible service also works for the tutor | No key has to be created to start, and nobody is tied to one provider for the tutor |
+| Python, FastAPI, and a page of plain HTML, CSS, and JavaScript with no build step | The audience reads Python. No build step means nothing to install beyond a virtual environment |
+| Every change works on a local cluster and on GKE | Both are offered to the learner. They differ in nodes, registry, speed, and what Docker can tell |
+| The tutorial changes only a cluster it created, and only when the learner asks | A learner's own cluster is read, never changed. Restarting a broken pod needs a click and a confirmation |
+| The framework stays small. A convention before a feature, plain code before a dependency | Upstream requires the contributor to understand every line |
+
+The decisions about how the course grows are in [section 8](#8-decisions).
+
+### How it is verified
+
+- **Unit tests**, 152 of them, need no cluster. CI runs them on Python 3.11
+  and 3.13.
+- **A walk**, `tests/e2e/walk.py`, does every chapter the way a learner
+  would, through the page's own API, on a real cluster with the real model.
+  It is run by hand.
+- **A real browser** for changes to the page, because the unit tests do not
+  run the page's script.
+- **GKE** by creating a cluster through the tutorial's own setup and
+  deleting it afterwards. It costs money, so it is done on request.
+
+What has and has not been verified is listed under "Status" in the README
+and under [Known gaps](#known-gaps) below. Those lists are meant to be
+complete. A gap that is missing from them is a finding.
+
+### Where a mistake costs the most
+
+- **Code that changes or deletes something**: `tutor/health.py` restarts
+  pods, `tutor/setup/` creates and deletes clusters and cloud resources,
+  `tutor/runner.py` runs the console's commands, and
+  `tests/e2e/walk.py --reset` deletes a learner's actors and files.
+- **Checks.** One that passes too early teaches nothing. One that fails for
+  a reason that is not the learner's work stops them.
+- **The tutor's reference texts**, `lessons/*/reference.md`. A sentence that
+  can be read two ways becomes wrong advice.
+- **The guards on the runner's routes**, and the redaction of credentials.
+- **Lesson text against the cluster.** A command or an output that a lesson
+  shows must be what the pinned release really does.
+
+### History in short
+
+- 2026-11-22 and 23: the first chapter, the page, the tutor, and cluster
+  setup for kind and GKE. Tagged `v0.1.0` on 2026-11-28.
+- 2026-11-28: this plan was written and locked. The repository became
+  public. The one chapter was split in two, and the course map was added.
+- 2026-11-29: three more chapters in the Build track.
+- 2026-12-04 to 06: fixes from the project owner's own run through the
+  course, listed under
+  [Added outside the numbered work](#added-outside-the-numbered-work).
+
+The code was reviewed independently three times: after the first chapter,
+after the split and the course map, and after the three new chapters. The
+findings were fixed each time. The fixes of December have not been reviewed
+independently yet.
+
+## Progress
 
 - The state before this plan is tagged `v0.1.0`.
 - Phase 2 is done: the course file, per-chapter progress and checks, the
@@ -15,11 +113,70 @@ Progress:
 - Phase 4 is done, ahead of phase 3: the chapters "State that lasts", "Save
   points and copies", and "A front door for many users" exist, and each was
   walked end to end on a local cluster. They have not been walked on GKE.
+  One check of "State that lasts" was tried on a GKE cluster on 2026-12-04.
 - Phase 3 has not started. Until it has, the chapters must be done in
   order: there is no "Prepare this chapter", the chapters share one
   workspace, and the walks do not run in CI. The chapters already use their
-  own actor and template names.
+  own actor and template names. The project owner put phase 3 on hold on
+  2026-11-29. See [Open questions for phase 3](#open-questions-for-phase-3).
 - Phases 5 and 6 have not started.
+
+### Added outside the numbered work
+
+These came from the project owner's own run through the course in late
+November and early December 2026. None is an item in
+[section 6](#6-framework-work-in-order), and none changes a decision.
+
+- **The console shows what a background program prints.** Output that the
+  agent, a proxy, or the front door prints after it started appears in the
+  console, and a program that ends on its own is announced.
+- **The tutor is sent whole files with line numbers.** Before, a file over
+  6,000 characters lost its middle, and the tutor guessed line numbers.
+- **The tutorial watches the cluster.** It reports a node or one of
+  Substrate's pods that stays unready, in the page, in failed checks, and to
+  the tutor, and offers to restart it on a cluster the tutorial created.
+  The reason is in Substrate v1.0.1: the router's Envoy container has a
+  readiness check and no liveness check, so nothing restarts it when it
+  stays unready, for example after a laptop slept. Tried on a local cluster
+  and on GKE.
+- **Step 4 of "State that lasts" checks the snapshot setting**, after the
+  tutor wrongly told a learner to change it.
+- **A rule for both kinds of cluster** in [AGENTS.md](AGENTS.md): every
+  change must work on a local cluster and on GKE.
+
+### Known gaps
+
+- **The three newest chapters have not been walked on GKE.** A walk needs
+  the lessons' fixed ports to be free, which they are not while another
+  copy of the tutorial has proxies open on the same machine.
+- **The lessons use fixed ports on the learner's machine**: 8000 to 8009
+  for actor proxies, 8090 for the front door, and 8100 and up for the front
+  door's actors. Settings can change only the agent's own port. A learner
+  whose machine already uses one of the others is stuck.
+- **The walks were last run before the additions above.** Unit tests cover
+  the additions, and they were tried by hand in a browser.
+- **Fix for a stopped local cluster or registry** is covered only by unit
+  tests with a stand-in for Docker.
+- **A learner who followed the tutor's wrong advice** has a version 4
+  template that saves only volumes. Their progress is kept. The new check
+  fails for them until the template is created again as it came.
+
+### Open questions for phase 3
+
+A design for phase 3 was discussed on 2026-11-29 and not confirmed. It adds
+one thing to [Starting points](#starting-points): when a chapter is opened,
+the tutorial compares the cluster and the files with what the chapter needs,
+and lists what is missing and what is in the way before it offers to prepare
+or reset. Four questions were left unanswered:
+
+1. Which files a prepared chapter starts with: the learner's own from the
+   chapter before, when they finished it, or always the solutions.
+2. What "Reset this chapter" does to the learner's files: back them up and
+   start fresh, delete them, or keep them.
+3. Who sets up the Google Cloud side of CI: the identity federation and the
+   service account for Vertex AI.
+4. When the chapter walks run in CI: on pull requests and main, on main and
+   by hand, or by hand only.
 
 ## 1. Where we started
 

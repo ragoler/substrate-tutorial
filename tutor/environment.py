@@ -51,6 +51,8 @@ def redact(text: str) -> str:
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The beginning of a color code whose end has not arrived yet.
+_ANSI_BEGUN = re.compile(r"\x1b(\[[0-9;?]*)?$")
 
 
 def clean(text: str) -> str:
@@ -68,15 +70,20 @@ class StreamCleaner:
         """Takes the next piece and returns what is safe to show now."""
         from . import modelaccess
 
-        self._pending = clean(self._pending + text)
+        text = self._pending + text
+        # A color code cut in two by the read is kept until its end arrives. Shown as it is, it
+        # could sit in the middle of a credential and keep the two halves from being recognized.
+        begun = _ANSI_BEGUN.search(text)
+        code = text[begun.start() :] if begun else ""
+        text = clean(text[: len(text) - len(code)])
         held = 0
         for secret in modelaccess.secrets_to_redact():
             # Hold back a tail that could be the beginning of a credential.
-            for length in range(min(len(secret) - 1, len(self._pending)), held, -1):
-                if self._pending.endswith(secret[:length]):
+            for length in range(min(len(secret) - 1, len(text)), held, -1):
+                if text.endswith(secret[:length]):
                     held = length
                     break
-        ready, self._pending = self._pending[: len(self._pending) - held], self._pending[len(self._pending) - held :]
+        ready, self._pending = text[: len(text) - held], text[len(text) - held :] + code
         return ready
 
     def flush(self) -> str:

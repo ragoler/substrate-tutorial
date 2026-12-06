@@ -119,7 +119,8 @@ def build_context(
         parts.append('<console order="oldest first" note="earlier output may show files and cluster state that have changed since">')
         for entry in console:
             state = "still running" if entry["running"] else f"exit code {entry['exit_code']}"
-            parts.append(f"$ {entry['command']}   ({state})\n{_clip(entry['output'], 2000)}")
+            # The command is the learner's own text too. It must not be able to end the block either.
+            parts.append(f"$ {_clip(entry['command'], 500)}   ({state})\n{_clip(entry['output'], 2000)}")
         parts.append("</console>")
     for title, text in cluster.items():
         parts.append(f'<cluster view="{title}">\n{_clip(text, 3000)}\n</cluster>')

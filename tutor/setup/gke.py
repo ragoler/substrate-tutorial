@@ -28,22 +28,39 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+from pathlib import Path
 
 from .. import config
 from ..config import Settings
 from ..environment import command_env
-from . import Preflight, SetupError, Step, base_env, build_cli_step, clone_substrate_step, scrubbed, tool, verify_step, worker_image
+from . import (
+    Preflight,
+    SetupError,
+    Step,
+    base_env,
+    build_cli_step,
+    buildx,
+    clone_substrate_step,
+    scrubbed,
+    tool,
+    verify,
+    verify_step,
+    worker_image,
+)
 
 GKE_TOOLS_REPO = "https://github.com/ai-on-gke/substrate-gke.git"
 # The substrate-gke commit this flow was written against.
 GKE_TOOLS_COMMIT = "0de82014290a31321a9c9f1f6cde48b1d7f48b66"
-GKE_TOOLS_DIR = config.STATE_DIR / "substrate-gke"
-REPOSITORY = "substrate-tutorial"
+# The one image repository that every cluster in a project and region shared, before each cluster
+# got its own. A cluster set up back then still uses it. Teardown never deletes it, because
+# another cluster's images may be in it.
+SHARED_REPOSITORY = "substrate-tutorial"
 DEFAULT_LOCATION = "us-west1-c"
 DEFAULT_CLUSTER = "substrate-tutorial"
 
 _PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
-_LOCATION = re.compile(r"^[a-z]+-[a-z]+[0-9](-[a-z])?$")
+_LOCATION = re.compile(r"^[a-z]+-[a-z]+[0-9]+(-[a-z])?$")
 _CLUSTER = re.compile(r"^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$")
 _CONTEXT = re.compile(r"^[A-Za-z0-9_.:@/-]{1,200}$")
 _REGISTRY = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$")
@@ -65,7 +82,15 @@ def preflight() -> list[Preflight]:
     credentials.name = "Google Cloud credentials"
     credentials.detail = "application-default credentials found" if credentials.ok else credentials.detail
     checks.append(credentials)
+    docker = next(check for check in checks if check.name == "docker")
+    if docker.ok:
+        checks.insert(checks.index(docker) + 1, buildx())
     return checks
+
+
+def tools_dir() -> Path:
+    """Where the substrate-gke tools are kept. Read when needed, so it follows the state directory."""
+    return config.STATE_DIR / "substrate-gke"
 
 
 def region_of(location: str) -> str:
@@ -82,21 +107,43 @@ def bucket_name(project: str, cluster: str, location: str) -> str:
     return name[:47] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
-def registry_of(project: str, location: str) -> str:
-    return f"{region_of(location)}-docker.pkg.dev/{project}/{REPOSITORY}"
+def repository_name(cluster: str, location: str) -> str:
+    """The image repository of one cluster, and of no other.
+
+    Deleting a cluster deletes its repository. That is only safe when no other
+    cluster pushes to it, so the name holds the cluster's name and location.
+    Artifact Registry allows 63 characters.
+    """
+    name = f"{cluster}-{location}".lower()
+    if len(name) <= 63:
+        return name
+    return name[:54] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
+
+
+def registry_of(project: str, location: str, cluster: str) -> str:
+    return f"{region_of(location)}-docker.pkg.dev/{project}/{repository_name(cluster, location)}"
+
+
+def _shared_registry(project: str, location: str) -> str:
+    """The registry a cluster was given before each cluster had a repository of its own."""
+    return f"{region_of(location)}-docker.pkg.dev/{project}/{SHARED_REPOSITORY}"
 
 
 def _fetch_gke_tools() -> str:
     """Fetches the pinned substrate-gke commit, which holds setup-gcp and the cleanup script."""
-    if (GKE_TOOLS_DIR / "tools" / "setup-gcp" / "go.mod").is_file():
+    directory = tools_dir()
+    if (directory / "tools" / "setup-gcp" / "go.mod").is_file():
         return "already downloaded"
-    GKE_TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     for argv in (
         ["git", "init", "-q"],
         ["git", "fetch", "-q", "--depth", "1", GKE_TOOLS_REPO, GKE_TOOLS_COMMIT],
         ["git", "checkout", "-q", "FETCH_HEAD"],
     ):
-        result = subprocess.run(argv, cwd=GKE_TOOLS_DIR, capture_output=True, text=True, timeout=300)
+        try:
+            result = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise SetupError(f"{' '.join(argv)} failed: {err}") from None
         if result.returncode != 0:
             raise SetupError(f"{' '.join(argv)} failed:\n{(result.stderr or result.stdout).strip()}")
     return f"Fetched substrate-gke at {GKE_TOOLS_COMMIT[:12]}."
@@ -124,9 +171,9 @@ def _environment(project: str, location: str, cluster: str) -> dict[str, str]:
             "BUCKET_NAME": bucket,
             "SNAPSHOT_LOCATION": f"gs://{bucket}/",
             "SNAPSHOT_TRANSFER_GSA_NAME": "ate-snapshot-transfer",
-            # A registry for the learner's own images, readable by the cluster.
+            # A registry for the learner's own images, readable by the cluster, and this cluster's alone.
             "CREATE_ARTIFACT_REPOSITORY": "true",
-            "ARTIFACT_REGISTRY_REPOSITORY": REPOSITORY,
+            "ARTIFACT_REGISTRY_REPOSITORY": repository_name(cluster, location),
             "VERSION": config.SUBSTRATE_VERSION,
             "ATE_IMAGE_REPO": config.SUBSTRATE_IMAGE_REPO,
             "ATE_IMAGE_TAG": config.SUBSTRATE_VERSION,
@@ -154,22 +201,28 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
     """Creates a GKE cluster and installs Substrate on it. This creates billable resources."""
     project, location, cluster = validate(project.strip(), location.strip(), cluster.strip())
     env = _environment(project, location, cluster)
-    registry = registry_of(project, location)
+    registry = registry_of(project, location, cluster)
 
     def remember() -> str:
         # Saved before anything is created, so the page can offer to delete a setup that stops partway.
         settings = Settings.load()
         settings.cluster = ""
+        # The registry of the cluster from before is not this one's. Teardown reads it to tell
+        # whether this cluster has a repository of its own.
+        settings.registry = ""
         settings.gke_project, settings.gke_location, settings.gke_cluster = project, location, cluster
         settings.save()
         return f"Cluster {cluster} in {location}, project {project}."
 
     def save() -> str:
+        # Looking up the image can take a minute. The settings are read after it, so a change
+        # the learner saved in that minute is kept.
+        image = worker_image()
         settings = Settings.load()
         settings.cluster = "gke"
         settings.registry = registry
         settings.platform = "linux/amd64"
-        settings.worker_image = worker_image()
+        settings.worker_image = image
         settings.save()
         return f"Images go to {registry}, built for linux/amd64."
 
@@ -179,7 +232,7 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
         Step(
             "Create the GKE cluster, storage, and permissions (about six minutes)",
-            ["go", "-C", str(GKE_TOOLS_DIR / "tools" / "setup-gcp"), "run", ".", "bootstrap"],
+            ["go", "-C", str(tools_dir() / "tools" / "setup-gcp"), "run", ".", "bootstrap"],
             env=env,
         ),
         Step(
@@ -222,7 +275,7 @@ def _recorded_disks() -> list[str]:
     return [d for d in disks if isinstance(d, str)] if isinstance(disks, list) else []
 
 
-def _record_disks(project: str, cluster: str) -> str:
+def _record_disks(project: str, cluster: str, location: str = DEFAULT_LOCATION) -> str:
     """Notes the disks behind the cluster's volumes, while the cluster can still be asked.
 
     Deleting a GKE cluster does not delete the disks its volumes created.
@@ -235,7 +288,9 @@ def _record_disks(project: str, cluster: str) -> str:
             capture_output=True, text=True, timeout=30, env=command_env(),
         )
         # Only ask the cluster that is about to be deleted. Its disks are the only ones to remove.
-        if described.returncode != 0 or not described.stdout.strip().endswith(f"_{cluster}"):
+        # gcloud names a cluster in a kubeconfig by project, location, and name. All three must
+        # match: a cluster of the same name may be alive in another location or project.
+        if described.returncode != 0 or described.stdout.strip() != f"gke_{project}_{location}_{cluster}":
             return "The tutorial's kubeconfig does not point at this cluster, so no disks were noted."
         result = subprocess.run(
             ["kubectl", "get", "persistentvolumes", "-o", "json", "--request-timeout=30s"],
@@ -245,8 +300,12 @@ def _record_disks(project: str, cluster: str) -> str:
         return f"Could not ask the cluster for its volumes ({err}). No disks were noted."
     if result.returncode != 0:
         return "The cluster did not answer, so no disks were noted:\n" + (result.stderr or result.stdout).strip()[-400:]
+    try:
+        volumes = (json.loads(result.stdout) or {}).get("items") or []
+    except (json.JSONDecodeError, AttributeError):
+        return "The cluster's answer about its volumes could not be read, so no disks were noted."
     found = []
-    for volume in json.loads(result.stdout).get("items", []):
+    for volume in volumes:
         csi = (volume.get("spec") or {}).get("csi") or {}
         handle = csi.get("volumeHandle", "")
         match = _DISK_HANDLE.match(handle)
@@ -261,61 +320,92 @@ def _record_disks(project: str, cluster: str) -> str:
 
 def _delete_disks(project: str) -> str:
     """Deletes the disks noted by _record_disks. A disk that is in use again is left alone."""
-    lines, kept = [], []
+    lines, failed, others = [], [], []
     for handle in _recorded_disks():
         match = _DISK_HANDLE.match(handle)
-        if not match or match.group(1) != project:
+        if not match:
+            continue
+        if match.group(1) != project:
+            # Noted for a cluster in another project. Its own teardown deletes it.
+            others.append(handle)
             continue
         scope, place, name = match.group(2), match.group(3), match.group(4)
         where = ["--zone" if scope == "zones" else "--region", place, "--project", project]
-        described = subprocess.run(
-            ["gcloud", "compute", "disks", "describe", name, *where, "--format=json(users)"],
-            capture_output=True, text=True, timeout=120,
-        )
+        described = _gcloud(["compute", "disks", "describe", name, *where, "--format=json(users)"], timeout=120)
         if described.returncode != 0:
             if "was not found" in described.stderr:
                 lines.append(f"{name}: already deleted")
             else:
-                kept.append(handle)
+                failed.append(handle)
                 lines.append(f"{name}: could not be read:\n{described.stderr.strip()[-300:]}")
             continue
-        if (json.loads(described.stdout or "{}") or {}).get("users"):
+        try:
+            users = (json.loads(described.stdout or "{}") or {}).get("users")
+        except (json.JSONDecodeError, AttributeError):
+            failed.append(handle)
+            lines.append(f"{name}: could not be read:\n{described.stdout.strip()[-300:]}")
+            continue
+        if users:
             lines.append(f"{name}: attached to a machine, left alone")
             continue
-        deleted = subprocess.run(
-            ["gcloud", "compute", "disks", "delete", name, *where, "--quiet"],
-            capture_output=True, text=True, timeout=600,
-        )
+        deleted = _gcloud(["compute", "disks", "delete", name, *where, "--quiet"], timeout=600)
         if deleted.returncode != 0:
-            kept.append(handle)
+            failed.append(handle)
             lines.append(f"{name}: could not be deleted:\n{deleted.stderr.strip()[-300:]}")
         else:
             lines.append(f"{name}: deleted")
-    if kept:
-        _disks_file().write_text(json.dumps(kept, indent=2) + "\n")
+    remaining = failed + others
+    if remaining:
+        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        _disks_file().write_text(json.dumps(remaining, indent=2) + "\n")
+    else:
+        _disks_file().unlink(missing_ok=True)
+    if failed:
         raise SetupError("\n".join(lines) + "\nDelete the remaining disks in the Google Cloud console, or try again.")
-    _disks_file().unlink(missing_ok=True)
     return "\n".join(lines) or "No disks to delete."
 
 
+def _gcloud(args: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """Runs gcloud. A gcloud that is missing or hangs is reported as a failed command, not raised."""
+    argv = ["gcloud", *args]
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return subprocess.CompletedProcess(argv, 1, "", str(err))
+
+
 def teardown_steps(project: str, location: str, cluster: str) -> list[Step]:
-    """Deletes what steps() created for one cluster, and keeps what a project's clusters share."""
+    """Deletes what steps() created for one cluster, and keeps what a project's clusters share.
+
+    The image repository that is deleted is the cluster's own, named after it.
+    A cluster from before each had its own pushed to one repository per region.
+    That one is never named here, so it is never deleted.
+    """
     project, location, cluster = validate(project, location, cluster)
-    return [
+    found = [
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
-        Step("Note the disks behind the cluster's volumes", action=lambda: _record_disks(project, cluster)),
+        Step("Note the disks behind the cluster's volumes", action=lambda: _record_disks(project, cluster, location)),
         Step(
             "Delete the cluster, its buckets, and the image repository",
             [
-                str(GKE_TOOLS_DIR / "tools" / "cleanup-gcp"),
+                str(tools_dir() / "tools" / "cleanup-gcp"),
                 "--project", project, "--cluster", cluster, "--location", location,
                 "--bucket", bucket_name(project, cluster, location),
-                "--repository", REPOSITORY, "--delete-repository", "--cluster-scoped", "--yes",
+                "--repository", repository_name(cluster, location), "--delete-repository", "--cluster-scoped", "--yes",
             ],
             env=scrubbed({"NO_DEV_ENV": "1"}),
         ),
         Step("Delete the disks the cluster left behind", action=lambda: _delete_disks(project)),
     ]
+    if Settings.load().registry == _shared_registry(project, location):
+        region = region_of(location)
+        kept = (
+            f"This cluster pushed its images to the repository {SHARED_REPOSITORY} in {region}, which other "
+            "clusters in the project may share. It is kept, with the images in it. When no cluster uses it, "
+            f"delete it with: gcloud artifacts repositories delete {SHARED_REPOSITORY} --location={region} --project={project}"
+        )
+        found.append(Step("Keep the image repository that clusters shared", action=lambda: kept))
+    return found
 
 
 def existing_steps(context: str, registry: str, platform: str) -> list[Step]:
@@ -328,34 +418,72 @@ def existing_steps(context: str, registry: str, platform: str) -> list[Step]:
     if not _PLATFORM.match(platform):
         raise ValueError("The platform is linux/amd64 or linux/arm64.")
 
-    def copy_context() -> str:
-        # Read from the learner's own kubeconfig, write a copy of one context to the tutorial's.
-        env = os.environ.copy()
-        result = subprocess.run(
-            ["kubectl", "config", "view", "--minify", "--flatten", f"--context={context}"],
-            capture_output=True, text=True, timeout=30, env=env,
-        )
+    # The context, read in the first step and written to the tutorial's kubeconfig only in the last.
+    #
+    # Until then the tutorial's kubeconfig and its settings still describe the cluster from
+    # before. The two must change together: the tutorial may restart pods on a cluster it
+    # created, and never on one the learner brought. A setup that fails halfway must not leave
+    # the kubeconfig pointing at the brought cluster while the settings still say "created here".
+    copied = {"kubeconfig": ""}
+
+    def read_context() -> str:
+        # Read from the learner's own kubeconfig.
+        try:
+            result = subprocess.run(
+                ["kubectl", "config", "view", "--minify", "--flatten", f"--context={context}"],
+                capture_output=True, text=True, timeout=30, env=os.environ.copy(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise SetupError(f"Could not read the context {context}: {err}") from None
         if result.returncode != 0 or not result.stdout.strip():
             raise SetupError(f"Could not read the context {context}:\n{(result.stderr or result.stdout).strip()}")
+        copied["kubeconfig"] = result.stdout
+        return f"Read the context {context}. Your own kubeconfig is unchanged."
+
+    def check() -> str:
+        # Asked through a file that exists only for this question.
         config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        config.KUBECONFIG.touch(mode=0o600, exist_ok=True)
-        config.KUBECONFIG.chmod(0o600)
-        config.KUBECONFIG.write_text(result.stdout)
-        return f"Copied the context {context}. Your own kubeconfig is unchanged."
+        handle, name = tempfile.mkstemp(prefix="kubeconfig-", dir=config.STATE_DIR)
+        candidate = Path(name)
+        try:
+            with os.fdopen(handle, "w") as file:
+                file.write(copied["kubeconfig"])
+            return verify(candidate)
+        finally:
+            candidate.unlink(missing_ok=True)
 
     def save() -> str:
+        # Looking up the image can take a minute. The settings are read after it, so a change
+        # the learner saved in that minute is kept.
+        image = worker_image()
         settings = Settings.load()
         settings.cluster = "existing"
         settings.registry = registry
         settings.platform = platform
-        settings.worker_image = worker_image()
+        settings.worker_image = image
+        # The settings first. If writing the kubeconfig fails, the tutorial treats the cluster
+        # from before as one it must not change, which is the safe mistake.
         settings.save()
-        return f"Images go to {registry}, built for {platform}."
+        _write_private(config.KUBECONFIG, copied["kubeconfig"])
+        return f"Copied the context {context}. Images go to {registry}, built for {platform}."
 
     return [
-        Step("Copy the kubectl context", action=copy_context),
+        Step("Read the kubectl context", action=read_context),
         clone_substrate_step(),
         build_cli_step(),
-        verify_step(),
+        Step("Check that Substrate answers", action=check),
         Step("Remember the cluster's settings", action=save),
     ]
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Writes a file only the learner can read, in one move, so nothing reads half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(prefix=path.name + "-", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w") as file:
+            file.write(text)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise

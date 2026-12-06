@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import datetime, timezone
 from typing import Any
 
 from . import config
@@ -29,10 +30,13 @@ from .environment import command_env, redact
 def run(argv: list[str], timeout: float = 30, input: str | None = None) -> subprocess.CompletedProcess:
     """Runs a command and captures its output. Never raises for a failing command."""
     try:
+        # errors="replace": a log may hold bytes that are not text, and that must not stop a check.
         if input is not None:
-            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=command_env(), input=input)
+            return subprocess.run(
+                argv, capture_output=True, text=True, errors="replace", timeout=timeout, env=command_env(), input=input
+            )
         return subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout, env=command_env(), stdin=subprocess.DEVNULL
+            argv, capture_output=True, text=True, errors="replace", timeout=timeout, env=command_env(), stdin=subprocess.DEVNULL
         )
     except FileNotFoundError:
         return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]}: command not found")
@@ -41,7 +45,7 @@ def run(argv: list[str], timeout: float = 30, input: str | None = None) -> subpr
 
 
 def kubectl(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    return run(["kubectl", *args], timeout)
+    return run(["kubectl", *args], timeout=timeout)
 
 
 def kubectl_json(*args: str) -> Any | None:
@@ -50,7 +54,7 @@ def kubectl_json(*args: str) -> Any | None:
 
 
 def ate(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    return run(["kubectl", "ate", *args], timeout)
+    return run(["kubectl", "ate", *args], timeout=timeout)
 
 
 def ate_json(*args: str) -> Any | None:
@@ -90,7 +94,8 @@ def get_actor(name: str, atespace: str = config.ATESPACE) -> dict | None:
 
 
 def list_actors(atespace: str = config.ATESPACE) -> list[dict]:
-    return (ate_json("get", "actors", "-a", atespace) or {}).get("actors", [])
+    # The control plane writes an empty list as null.
+    return (ate_json("get", "actors", "-a", atespace) or {}).get("actors") or []
 
 
 def get_template(name: str, atespace: str = config.ATESPACE) -> dict | None:
@@ -98,7 +103,7 @@ def get_template(name: str, atespace: str = config.ATESPACE) -> dict | None:
 
 
 def list_workers() -> list[dict]:
-    return (ate_json("get", "workers") or {}).get("workers", [])
+    return (ate_json("get", "workers") or {}).get("workers") or []
 
 
 def get_egress_policy(actor: str, atespace: str = config.ATESPACE) -> dict | None:
@@ -122,7 +127,9 @@ def actor_events(name: str, atespace: str = config.ATESPACE, since: str = "1h", 
     """
     result = kubectl(
         "logs", "-n", "ate-system", "-l", "app=ate-api-server", "--all-containers", "--prefix=false",
-        f"--since={since}", "--tail=-1", timeout=60,
+        # kubectl reads at most five logs at once unless told otherwise. A restart of the control
+        # plane leaves more containers than that for a while.
+        f"--since={since}", "--tail=-1", "--max-log-requests=20", timeout=60,
     )  # fmt: skip
     events = []
     marker = f'"ate.actor.name":"{name}"'
@@ -144,7 +151,15 @@ def actor_events(name: str, atespace: str = config.ATESPACE, since: str = "1h", 
                 }
             )
     # Two replicas of the control plane log side by side.
-    return sorted(events, key=lambda event: event["time"])
+    return sorted(events, key=lambda event: _when(event["time"]))
+
+
+def _when(stamp: object) -> tuple[datetime, str]:
+    """A log record's time, for sorting. Times with and without fractions of a second do not sort as text."""
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")), str(stamp)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc), str(stamp)
 
 
 def actor_state(actor: dict | None) -> str:
@@ -153,8 +168,8 @@ def actor_state(actor: dict | None) -> str:
 
 def actor_has_own_snapshot(actor: dict | None) -> bool:
     """True once the actor has been suspended at least once."""
-    snapshots = ((actor or {}).get("status") or {}).get("snapshots", [])
-    return any(snapshot.get("owner") == "SNAPSHOT_OWNER_ACTOR" for snapshot in snapshots)
+    snapshots = ((actor or {}).get("status") or {}).get("snapshots") or []
+    return any(isinstance(snapshot, dict) and snapshot.get("owner") == "SNAPSHOT_OWNER_ACTOR" for snapshot in snapshots)
 
 
 # The sandbox's own startup lines, which arrive on the same stream as the program's output.
@@ -169,16 +184,26 @@ def actor_logs(name: str, atespace: str = config.ATESPACE, lines: int = 40) -> s
     messages = []
     for line in result.stdout.splitlines():
         try:
-            message = json.loads(line).get("message", "")
+            record = json.loads(line)
         except json.JSONDecodeError:
+            record = None
+        # A program can print a line that is JSON and not a log record, such as a number.
+        message = record.get("message") if isinstance(record, dict) else line
+        if not isinstance(message, str):
             message = line
         if not _SANDBOX_LINE.match(message):
             messages.append(message)
     return redact("\n".join(messages[-lines:]))
 
 
-# Digest names already seen in the registry. A digest never changes, so a hit stays true.
+# Digest names already seen in the registry. A digest never changes, so a hit stays true
+# for as long as the registry is the same one.
 _in_registry: set[str] = set()
+
+
+def forget_pushed_images() -> None:
+    """Forgets what the registry was seen to hold. A new cluster can come with a new, empty registry."""
+    _in_registry.clear()
 
 
 def local_image(tag: str, registry: str) -> str | None:
@@ -191,7 +216,9 @@ def local_image(tag: str, registry: str) -> str | None:
         digests = json.loads(result.stdout)
     except json.JSONDecodeError:
         return None
-    return next((d for d in digests if d.startswith(repository + "@sha256:")), None)
+    # Docker prints null for an image that was never pushed.
+    digests = digests if isinstance(digests, list) else []
+    return next((d for d in digests if isinstance(d, str) and d.startswith(repository + "@sha256:")), None)
 
 
 def pushed_image(tag: str, registry: str) -> str | None:

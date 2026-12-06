@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 from ..config import Settings
+from ..environment import redact
 
 
 @dataclass
@@ -75,11 +76,14 @@ def run(name: str, settings: Settings) -> Results:
     """Runs a check. A check that breaks is reported as a failed result, not as a server error."""
     _load()
     try:
-        return _registry[name](settings)
+        results = _registry[name](settings)
     except Exception as err:  # a check met something it did not expect on the cluster or in a file
         results = Results()
         results.fail("The check ran to the end", f"It stopped with {type(err).__name__}: {err}. Check again in a moment.")
-        return results
+    # A detail may quote what a program printed or what the cluster answered. The page and the tutor see it.
+    for result in results:
+        result.label, result.detail = redact(result.label), redact(result.detail)
+    return results
 
 
 def _load() -> None:

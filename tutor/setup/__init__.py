@@ -76,6 +76,36 @@ def tool(name: str, version_args: list[str], fix: str) -> Preflight:
     return Preflight(name, True, lines[0] if lines else "")
 
 
+def buildx() -> Preflight:
+    """Checks for Docker's buildx plugin. The checks use it to see whether an image reached the registry."""
+    found = tool(
+        "docker",
+        ["buildx", "version"],
+        "Install Docker's buildx plugin. Docker Desktop has it. On Linux it is the package docker-buildx-plugin.",
+    )
+    found.name = "docker buildx"
+    return found
+
+
+# How long a stopped step's command gets to end on its own, and then to die.
+_TERMINATE_SECONDS = 5.0
+_KILL_SECONDS = 3.0
+
+
+async def _stop(process: asyncio.subprocess.Process) -> None:
+    """Stops a step's command and everything it started, and waits until the command is gone."""
+    for sig, patience in ((signal.SIGTERM, _TERMINATE_SECONDS), (signal.SIGKILL, _KILL_SECONDS)):
+        try:
+            # The command leads a process group of its own. What it started is in the same group.
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            await asyncio.wait_for(process.wait(), patience)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def run_steps(steps: list[Step]) -> AsyncIterator[dict]:
     """Runs steps in order, yielding events for the page. Stops at the first failure."""
     for number, step in enumerate(steps, start=1):
@@ -126,16 +156,15 @@ async def run_steps(steps: list[Step]) -> AsyncIterator[dict]:
                 text = cleaner.feed(decoder.decode(data))
                 if text:
                     yield {"type": "out", "data": text}
-            rest = cleaner.flush()
+            # The end of the output may hold half a character that was waiting for its other half.
+            rest = cleaner.feed(decoder.decode(b"", final=True)) + cleaner.flush()
             if rest:
                 yield {"type": "out", "data": rest}
             code = await process.wait()
         finally:
             if process.returncode is None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                # The setup was cancelled in the middle of this command.
+                await _stop(process)
         if code != 0:
             yield {"type": "out", "data": f"\nThis step failed with exit code {code}.\n"}
             yield {"type": "done", "ok": False, "failed": step.title}
@@ -194,6 +223,10 @@ class SetupRun:
                 return
 
     async def cancel(self) -> None:
+        """Stops the run. Returns once the command it was running, and what that started, are gone.
+
+        A step that is a Python function cannot be interrupted. It finishes on its own.
+        """
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -202,13 +235,26 @@ class SetupRun:
                 pass
 
 
+def _clone_substrate() -> str:
+    target = config.SUBSTRATE_DIR
+    if (target / "go.mod").is_file():
+        return "Already downloaded."
+    if target.exists():
+        # A download that stopped partway. git refuses to clone into what it left, so that goes first.
+        shutil.rmtree(target)
+    argv = ["git", "clone", "--depth", "1", "--branch", config.SUBSTRATE_VERSION, config.SUBSTRATE_REPO, str(target)]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise SetupError(f"{' '.join(argv)} failed: {err}") from None
+    if result.returncode != 0:
+        raise SetupError(f"{' '.join(argv)} failed:\n{(result.stderr or result.stdout).strip()[-800:]}")
+    return f"Downloaded Substrate {config.SUBSTRATE_VERSION}."
+
+
 def clone_substrate_step() -> Step:
     """Fetches the pinned Substrate release, which holds the installer and the CLI source."""
-    return Step(
-        f"Download Substrate {config.SUBSTRATE_VERSION}",
-        ["git", "clone", "--depth", "1", "--branch", config.SUBSTRATE_VERSION, config.SUBSTRATE_REPO, str(config.SUBSTRATE_DIR)],
-        skip=lambda: "already downloaded" if (config.SUBSTRATE_DIR / "go.mod").is_file() else None,
-    )
+    return Step(f"Download Substrate {config.SUBSTRATE_VERSION}", action=_clone_substrate)
 
 
 def build_cli_step() -> Step:
@@ -233,13 +279,19 @@ def worker_image() -> str:
     return f"{tagged}@{digest}" if result.returncode == 0 and digest.startswith("sha256:") else tagged
 
 
-def verify_step() -> Step:
-    def verify() -> str:
-        result = subprocess.run(["kubectl", "ate", "get", "atespaces"], capture_output=True, text=True, timeout=60, env=command_env())
-        if result.returncode != 0:
-            raise SetupError("Substrate did not answer:\n" + (result.stderr or result.stdout).strip()[-800:])
-        return "Substrate answers. Your cluster is ready."
+def verify(kubeconfig: Path | None = None) -> str:
+    """Asks Substrate for its atespaces, through the tutorial's kubeconfig or through the one given."""
+    env = command_env({"KUBECONFIG": str(kubeconfig)} if kubeconfig else None)
+    try:
+        result = subprocess.run(["kubectl", "ate", "get", "atespaces"], capture_output=True, text=True, timeout=60, env=env)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise SetupError(f"Substrate did not answer: {err}") from None
+    if result.returncode != 0:
+        raise SetupError("Substrate did not answer:\n" + (result.stderr or result.stdout).strip()[-800:])
+    return "Substrate answers. Your cluster is ready."
 
+
+def verify_step() -> Step:
     return Step("Check that Substrate answers", action=verify)
 
 

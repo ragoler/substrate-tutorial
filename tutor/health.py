@@ -43,7 +43,18 @@ KIND_REGISTRY_CONTAINER = "kind-registry"
 # A pod that was ready and has not been for less than this is not a problem yet.
 GRACE_SECONDS = 90
 # A pod this young may still be starting: pulling its image, or waiting for a node on GKE.
-STARTING_SECONDS = 300
+# Shorter than the time the page waits after Fix, so a restart that did not help is seen.
+STARTING_SECONDS = 150
+# What a container that will not come up by waiting reports while it waits.
+_FAILING = (
+    "CrashLoopBackOff",
+    "ImagePullBackOff",
+    "ErrImagePull",
+    "InvalidImageName",
+    "CreateContainerConfigError",
+    "CreateContainerError",
+    "RunContainerError",
+)
 # How long one look is good for. The page asks often, and from several places.
 _MAX_AGE_SECONDS = 20
 
@@ -127,10 +138,13 @@ class Health:
 
 def _seconds_since(stamp: str, now: float) -> float:
     try:
-        then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-    except (TypeError, ValueError):
+        # Kubernetes writes whole seconds and Z. Other tools add fractions or an offset.
+        then = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
         return 0.0
-    return max(now - then, 0.0)
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return max(now - then.timestamp(), 0.0)
 
 
 def _duration(seconds: float) -> str:
@@ -151,6 +165,18 @@ def _part(namespace: str, pod: dict) -> str:
             if name.startswith(prefix):
                 return words
     return f"Pod {name}"
+
+
+def _failing(pod: dict) -> bool:
+    """True when a container keeps crashing or cannot be started. More time will not make such a pod ready."""
+    status = pod.get("status") or {}
+    for entry in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or []):
+        if entry.get("ready"):
+            continue
+        waiting = (entry.get("state") or {}).get("waiting") or {}
+        if waiting.get("reason") in _FAILING or (entry.get("restartCount") or 0) > 0:
+            return True
+    return False
 
 
 def _why_unready(pod: dict) -> tuple[str, bool]:
@@ -174,8 +200,12 @@ def _why_unready(pod: dict) -> tuple[str, bool]:
     return "its containers have not started", True
 
 
-def judge(mode: str, items: list[dict], now: float) -> tuple[list[Problem], list[str]]:
-    """Turns the nodes and pods the cluster reports into problems, and pods that are still starting."""
+def judge(mode: str, items: list[dict], now: float, system_listed: bool = True) -> tuple[list[Problem], list[str]]:
+    """Turns the nodes and pods the cluster reports into problems, and pods that are still starting.
+
+    `system_listed` is False when Substrate's own pods could not be read. Their
+    absence from the items then says nothing about the cluster.
+    """
     problems: list[Problem] = []
     settling: list[str] = []
     system_pods: list[str] = []
@@ -208,12 +238,13 @@ def judge(mode: str, items: list[dict], now: float) -> tuple[list[Problem], list
             )
             continue
         namespace = metadata.get("namespace", "")
-        if namespace == SYSTEM_NAMESPACE:
-            system_pods.append(name)
         # A pod that finished, one that was evicted and replaced, and one that runs a job are not expected to be ready.
         owners = metadata.get("ownerReferences") or []
         if status.get("phase") in ("Succeeded", "Failed") or any(owner.get("kind") == "Job" for owner in owners):
             continue
+        # Only a pod that can do work counts as a copy of one of Substrate's parts. An evicted one does not.
+        if namespace == SYSTEM_NAMESPACE:
+            system_pods.append(name)
         if ready.get("status") == "True":
             continue
         if metadata.get("deletionTimestamp"):
@@ -221,7 +252,8 @@ def judge(mode: str, items: list[dict], now: float) -> tuple[list[Problem], list
             continue
         lasted = _seconds_since(ready.get("lastTransitionTime") or metadata.get("creationTimestamp"), now)
         age = _seconds_since(metadata.get("creationTimestamp"), now)
-        if lasted < GRACE_SECONDS or age < STARTING_SECONDS:
+        # A pod whose container keeps crashing is a problem at once. Waiting is for one that is still coming up.
+        if not _failing(item) and (lasted < GRACE_SECONDS or age < STARTING_SECONDS):
             settling.append(f"pod {name}")
             continue
         why, restart_helps = _why_unready(item)
@@ -240,7 +272,7 @@ def judge(mode: str, items: list[dict], now: float) -> tuple[list[Problem], list
                 else "Docker may be short of memory or CPU. Give it more in its settings, or stop other containers."
             )
         problems.append(problem)
-    if items:
+    if system_listed:
         for prefix in _ESSENTIAL:
             if not any(name.startswith(prefix) for name in system_pods):
                 problems.append(
@@ -261,17 +293,37 @@ def _docker(*args: str) -> tuple[bool, str]:
     return result.returncode == 0, (result.stdout or result.stderr).strip()
 
 
-def _container_problem(name: str, what: str) -> Problem | None:
-    """A problem when a container of the local cluster exists and is stopped."""
-    ok, state = _docker("inspect", "-f", "{{.State.Running}}", name)
-    if not ok or state != "false":
-        return None
-    return Problem(
-        what,
-        f"Container {name} on this machine is stopped.",
-        fix=f"Start container {name}.",
-        action=["docker", "start", name],
-    )
+def _container_problem(name: str, what: str, missing: str = "") -> Problem | None:
+    """A problem when a container of the local cluster is stopped, paused, or gone.
+
+    `what` says what a stopped or paused container means for the learner, and
+    `missing` what a container that no longer exists means. Without `missing`
+    a container that does not exist is not reported.
+    """
+    ok, state = _docker("inspect", "-f", "{{.State.Status}}", name)
+    if not ok:
+        if missing and "no such" in state.lower():
+            return Problem(
+                missing,
+                f"Docker has no container named {name}.",
+                advice="Set the local cluster up again from this dialog. Setup creates the container, and keeps the cluster.",
+            )
+        return None  # Docker did not answer. That is reported where the cluster is found unreachable.
+    if state == "paused":
+        return Problem(
+            what,
+            f"Container {name} on this machine is paused.",
+            fix=f"Unpause container {name}.",
+            action=["docker", "unpause", name],
+        )
+    if state in ("exited", "created", "dead"):
+        return Problem(
+            what,
+            f"Container {name} on this machine is stopped.",
+            fix=f"Start container {name}.",
+            action=["docker", "start", name],
+        )
+    return None
 
 
 def _unreachable(mode: str, error: str) -> Problem:
@@ -309,24 +361,46 @@ def look(settings: config.Settings) -> Health:
     """Asks the cluster how it is. Takes a second or two."""
     mode = settings.cluster
     health = Health(may_fix=mode in ("kind", "gke"), checked=time.time())
-    listed = cluster.kubectl_json("get", "nodes,pods", "-n", SYSTEM_NAMESPACE, "--request-timeout=10s")
-    if listed is None:
+    asked = cluster.kubectl("get", "nodes,pods", "-n", SYSTEM_NAMESPACE, "--request-timeout=10s", "-o", "json")
+    listed = cluster._parse(asked)
+    unread = []
+    if not isinstance(listed, dict):
         failed = cluster.kubectl("get", "nodes", "--request-timeout=10s", timeout=20)
         if failed.returncode != 0:
             health.reachable = False
             health.problems.append(_unreachable(mode, cluster.error_text(failed)))
+            health.checked = time.time()
             return health
-        listed = {"items": []}
-    items = list(listed.get("items") or [])
-    workers = cluster.kubectl_json("get", "pods", "-n", config.WORKER_NAMESPACE, "--request-timeout=10s")
-    items += list((workers or {}).get("items") or [])
-    health.problems, health.settling = judge(mode, items, time.time())
+        # The cluster answers, and the question about Substrate's pods failed. That is neither
+        # a healthy cluster nor one without Substrate: it is not known.
+        listed = None
+        unread.append(f"the pods in {SYSTEM_NAMESPACE} ({cluster.error_text(asked) or 'no answer'})")
+    items = list((listed or {}).get("items") or [])
+    asked = cluster.kubectl("get", "pods", "-n", config.WORKER_NAMESPACE, "--request-timeout=10s", "-o", "json")
+    workers = cluster._parse(asked)
+    if isinstance(workers, dict):
+        items += list(workers.get("items") or [])
+    else:
+        unread.append(f"the workers in {config.WORKER_NAMESPACE} ({cluster.error_text(asked) or 'no answer'})")
+    health.problems, health.settling = judge(mode, items, time.time(), system_listed=listed is not None)
+    if unread:
+        health.problems.append(
+            Problem(
+                "The cluster answered, but not when asked for part of what the course needs.",
+                f"Could not read {' or '.join(unread)}.",
+                advice="This often passes by itself. Check again in a moment.",
+            )
+        )
     if mode == "kind":
         registry = _container_problem(
-            KIND_REGISTRY_CONTAINER, "The image registry on this machine is stopped, so images cannot be pushed or pulled."
+            KIND_REGISTRY_CONTAINER,
+            "The image registry on this machine is not running, so images cannot be pushed or pulled.",
+            missing="The image registry on this machine is gone, so images cannot be pushed or pulled.",
         )
         if registry:
             health.problems.append(registry)
+    # Stamped when the look ends. One that took long is then still good for its full time.
+    health.checked = time.time()
     return health
 
 
@@ -338,7 +412,12 @@ _latest_cluster = ""
 def current(settings: config.Settings, fresh: bool = False) -> Health:
     """The cluster's health, from a look that is at most a few seconds old."""
     global _latest, _latest_cluster
-    which = f"{settings.cluster}/{settings.gke_project}/{settings.gke_location}/{settings.gke_cluster}"
+    try:
+        # A cluster the learner brought is told from another one by the kubeconfig it was set up with.
+        kubeconfig = config.KUBECONFIG.stat().st_mtime_ns
+    except OSError:
+        kubeconfig = 0
+    which = f"{settings.cluster}/{settings.gke_project}/{settings.gke_location}/{settings.gke_cluster}/{kubeconfig}"
     with _lock:
         stale = _latest is None or which != _latest_cluster or time.time() - _latest.checked > _MAX_AGE_SECONDS
         if fresh or stale:

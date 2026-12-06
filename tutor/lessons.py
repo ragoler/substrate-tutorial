@@ -190,7 +190,8 @@ def substitute(text: str, variables: dict[str, str]) -> str:
 
 
 def variable_names(text: str) -> set[str]:
-    return set(_VARIABLE.findall(text))
+    """The variables a text needs: the ones it shows, and the ones an {{#if NAME}} block asks about."""
+    return set(_VARIABLE.findall(text)) | {match.group(1) for match in _CONDITIONAL.finditer(text)}
 
 
 def _split_front_matter(path: Path) -> tuple[dict, str]:

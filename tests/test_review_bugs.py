@@ -13,20 +13,18 @@
 # limitations under the License.
 
 
-"""Regression / proof tests for confirmed bugs filed in Issues #1–#27.
+"""Regression tests for the bugs filed in issues #1 to #27.
 
-Every test in this module asserts the fixed behavior and is marked
-``@pytest.mark.xfail(strict=True, ...)`` pointing to its GitHub issue.
-While the bug is present, pytest records XFAIL and CI stays green; as soon as
-an issue is fixed, ``strict=True`` turns the test into an XPASS failure so the
-``@_bug(...)`` decorator can be removed and the test promoted to a permanent
-regression guard.
+Each test was written to fail while its bug was present, and came into the
+repository marked as an expected failure. The bugs are fixed, so the marks
+are gone and every test here must pass.
 
-Issues #16, #17 (browser SPA races) and #26 (docs/walk.py/test-invariant gaps)
-are tracked without backend unit tests here.
+Issues #16 and #17 (races in the page's script) and #26 (documents, the
+walk, missing test invariants) have no test here. The page was checked in a
+browser, and #26 added invariants to tests/test_lessons.py.
 
-Run standalone:
-    .venv/bin/python -m pytest tests/test_review_bugs.py -rx
+Run alone:
+    .venv/bin/python -m pytest tests/test_review_bugs.py
 """
 
 from __future__ import annotations
@@ -59,12 +57,6 @@ from tutor.app import create_app
 from tutor.setup import SetupRun, gke, kind
 
 NOW = 1_800_000_000.0
-_ISSUES_URL = "https://github.com/ragoler/substrate-tutorial/issues"
-
-
-def _bug(issue: int, summary: str):
-    """Mark a proof test as strict xfail linked to its GitHub issue."""
-    return pytest.mark.xfail(strict=True, reason=f"{_ISSUES_URL}/{issue} — {summary}")
 
 
 def _ago(seconds: float) -> str:
@@ -129,7 +121,6 @@ def _completed(rc: int = 0, stdout: str = "", stderr: str = "") -> subprocess.Co
 # =============================================================================
 
 
-@_bug(1, "GKE teardown unconditionally deletes shared regional Artifact Registry repo")
 def test_p0_01_gke_teardown_must_not_delete_shared_regional_repository():
     """Issue P0-1: GKE teardown deletes shared regional Artifact Registry repo `substrate-tutorial`."""
     setup_a = gke.steps("my-project-123", "us-west1-c", "cluster-a")
@@ -143,7 +134,6 @@ def test_p0_01_gke_teardown_must_not_delete_shared_regional_repository():
     assert repo_a != repo_b or "--delete-repository" not in cleanup_argv
 
 
-@_bug(2, "Failed existing setup overwrites kubeconfig before updating settings.cluster")
 def test_p0_02_failed_existing_setup_must_not_expose_existing_cluster_to_health_fix(monkeypatch):
     """Issue P0-2: Failed `existing` setup overwrites kubeconfig while keeping settings.cluster=='gke'."""
     config.Settings(
@@ -188,7 +178,6 @@ def test_p0_02_failed_existing_setup_must_not_expose_existing_cluster_to_health_
         assert config.Settings.load().cluster not in ("gke", "kind")
 
 
-@_bug(3, "kind.steps() deploys ate-system before switching kubectl context")
 def test_p0_03_kind_setup_switches_context_before_deploying_substrate():
     """Issue P0-3: kind.steps() deploys ATE_INSTALL_KIND=true BEFORE switching kubectl context."""
     steps = kind.steps()
@@ -197,7 +186,6 @@ def test_p0_03_kind_setup_switches_context_before_deploying_substrate():
     assert use_ctx_idx < deploy_idx
 
 
-@_bug(4, "curl allowlist bypassed via empty --<opt>= syntax")
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -213,7 +201,6 @@ def test_p0_04_curl_empty_attached_option_cannot_bypass_allowlist(cmd):
         runner.parse(cmd)
 
 
-@_bug(5, "/api/tutor/ask and /explain leak credentials in prompt and tutor-memory.json")
 def test_p0_05a_tutor_ask_and_explain_redact_credentials_in_prompt_and_memory(monkeypatch, tmp_path):
     """Issue P0-5a: /api/tutor/ask and /api/tutor/explain send & store raw credentials unredacted."""
     secret = "super-secret-api-key-999999"
@@ -248,7 +235,6 @@ def test_p0_05a_tutor_ask_and_explain_redact_credentials_in_prompt_and_memory(mo
     assert secret not in memory_text
 
 
-@_bug(5, "FrontDoor and LocalAgent leak credential env vars to learner subprocesses")
 def test_p0_05b_frontdoor_and_localagent_strip_all_credential_env_vars(monkeypatch):
     """Issue P0-5b: FrontDoor leaks all 4 credential env vars; LocalAgent leaks TUTOR_API_KEY."""
     secrets_map = {
@@ -285,7 +271,6 @@ def test_p0_05b_frontdoor_and_localagent_strip_all_credential_env_vars(monkeypat
     assert "LEAKED:\n" in str(door_err.value) or str(door_err.value).endswith("LEAKED:")
 
 
-@_bug(5, "Redaction misses shadowed env vars, rotated Vertex tokens, and split ANSI escapes")
 def test_p0_05c_redaction_covers_shadowed_env_vars_rotated_vertex_tokens_and_split_ansi(monkeypatch):
     """Issue P0-5c: Shadowed env secrets, rotated Vertex tokens, and split ANSI chunks leak secrets."""
     monkeypatch.setattr(config, "TUTOR_KEY_FILE", config.STATE_DIR / "tutor-api-key")
@@ -326,7 +311,6 @@ def test_p0_05c_redaction_covers_shadowed_env_vars_rotated_vertex_tokens_and_spl
     assert file_key not in out and "file-gemini-" not in out
 
 
-@_bug(5, "Provider TutorError exposes raw HTTP body containing API keys")
 def test_p0_05d_provider_tutor_errors_redact_credentials(monkeypatch):
     """Issue P0-5d: OpenAICompatibleProvider leaks echoed API key verbatim in TutorError."""
     monkeypatch.setattr(config, "TUTOR_KEY_FILE", config.STATE_DIR / "tutor-api-key")
@@ -364,7 +348,6 @@ def test_p0_05d_provider_tutor_errors_redact_credentials(monkeypatch):
 # =============================================================================
 
 
-@_bug(6, "Linux reap_orphans() truncates ps command at COLUMNS and deletes background-jobs.json")
 def test_p1_06_reap_orphans_works_with_narrow_columns_on_linux(monkeypatch):
     """Issue P1-6: Linux `ps -o command=` truncates to $COLUMNS, breaking reap_orphans()."""
     monkeypatch.setenv("COLUMNS", "40")
@@ -388,7 +371,6 @@ def test_p1_06_reap_orphans_works_with_narrow_columns_on_linux(monkeypatch):
             pass
 
 
-@_bug(7, "/api/run returns after 1.5s before slow GKE proxy binds its local port")
 def test_p1_07_background_proxy_readiness_on_slow_gke_startup(monkeypatch, tmp_path):
     """Issue P1-7 (live GKE repro): /api/run returns after 1.5s before slow proxy binds its port."""
     # Emulates GKE `kubectl ate proxy actor` taking ~2.2s to bind its local port.
@@ -419,7 +401,6 @@ def test_p1_07_background_proxy_readiness_on_slow_gke_startup(monkeypatch, tmp_p
                 client.delete(f"/api/jobs/{job['id']}")
 
 
-@_bug(8, "gke._record_disks() only checks .endswith(f'_{cluster}'), matching wrong location/project")
 def test_p1_08_record_disks_rejects_different_location_or_non_gke_context(monkeypatch):
     """Issue P1-8: _record_disks() matches `.endswith(f'_{cluster}')`, targeting wrong-location clusters."""
     fake_pvs = {
@@ -446,7 +427,6 @@ def test_p1_08_record_disks_rejects_different_location_or_non_gke_context(monkey
     assert "no disks were noted" in msg or not gke._disks_file().exists()
 
 
-@_bug(9, "GeminiProvider omits vertexai=False in api-key mode")
 def test_p1_09a_gemini_provider_api_key_mode_overrides_vertex_env(monkeypatch):
     """Issue P1-9a: GeminiProvider omits vertexai=False, so GOOGLE_GENAI_USE_VERTEXAI=true hijacks api-key mode."""
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -455,7 +435,6 @@ def test_p1_09a_gemini_provider_api_key_mode_overrides_vertex_env(monkeypatch):
     assert provider._client.vertexai is False
 
 
-@_bug(9, "OpenAI-compatible tutor_model overwrites lesson GEMINI_MODEL")
 def test_p1_09b_openai_compat_tutor_model_does_not_overwrite_lesson_gemini_model():
     """Issue P1-9b: Non-Gemini tutor_model (e.g. llama3.2 for Ollama) leaks into lesson GEMINI_MODEL."""
     settings = config.Settings(
@@ -468,7 +447,6 @@ def test_p1_09b_openai_compat_tutor_model_does_not_overwrite_lesson_gemini_model
     assert variables["GEMINI_MODEL"] == config.DEFAULT_GEMINI_MODEL
 
 
-@_bug(10, "Ch 1-2 local checks omit DATA_DIR isolation and corrupt workspace/data/history.json")
 def test_p1_10_ch1_ch2_local_checks_isolate_data_dir_and_do_not_corrupt_history(monkeypatch):
     """Issue P1-10: a_real_model & Ch 1 checks lack DATA_DIR isolation, corrupting history.json and failing on v5."""
     monkeypatch.setattr(cluster, "run", lambda *a, **kw: _completed(0, "sha256:abc\n"))
@@ -493,33 +471,30 @@ def test_p1_10_ch1_ch2_local_checks_isolate_data_dir_and_do_not_corrupt_history(
     assert json.loads(history_file.read_text()) == original
 
 
-@_bug(11, "leave_nothing_behind false-passes when forget() leaks deleted user's proxy")
 def test_p1_11a_leave_nothing_behind_catches_leaked_proxy_in_forget():
     """Issue P1-11a: leave_nothing_behind false-passes when forget() leaks the deleted user's proxy."""
     course = lessons.load_course()
     ch, step = course.step("a-front-door/04-leave-nothing-behind")
     code = lessons.learner_file(ch, step.index, "frontdoor.py", "solution", config.lesson_variables(config.Settings()))
     assert code is not None
-    broken = code.replace('if entry["proxy"]:\n            entry["proxy"].terminate()', "pass")
+    broken = code.replace('    if entry["proxy"]:\n        entry["proxy"].terminate()\n    with lock:', "    with lock:")
     assert broken != code
     workspace.write("frontdoor.py", broken)
     assert checks.run("leave_nothing_behind", config.Settings()).passed is False
 
 
-@_bug(11, "leave_nothing_behind false-passes on NoneType.terminate() crash deleting unwoken user")
 def test_p1_11b_leave_nothing_behind_catches_crash_deleting_unwoken_user():
     """Issue P1-11b: leave_nothing_behind false-passes when DELETE on an unwoken user crashes (None.terminate)."""
     course = lessons.load_course()
     ch, step = course.step("a-front-door/04-leave-nothing-behind")
     code = lessons.learner_file(ch, step.index, "frontdoor.py", "solution", config.lesson_variables(config.Settings()))
     assert code is not None
-    broken = code.replace('if entry["proxy"]:\n            entry["proxy"].terminate()', 'entry["proxy"].terminate()')
+    broken = code.replace('    if entry["proxy"]:\n        entry["proxy"].terminate()\n    with lock:', '    entry["proxy"].terminate()\n    with lock:')
     assert broken != code
     workspace.write("frontdoor.py", broken)
     assert checks.run("leave_nothing_behind", config.Settings()).passed is False
 
 
-@_bug(12, "health.look() ate-system fallback false-passes or falsely claims Substrate missing")
 def test_p1_12a_health_ate_system_query_failure_does_not_false_pass_or_claim_uninstalled(monkeypatch):
     """Issue P1-12a: Failed `kubectl get nodes,pods -n ate-system` false-passes (0 workers) or claims Substrate missing."""
     worker_pod = _k8s_pod("chat-agents-1", namespace=config.WORKER_NAMESPACE, ready=True)
@@ -547,7 +522,6 @@ def test_p1_12a_health_ate_system_query_failure_does_not_false_pass_or_claim_uni
     assert not any("missing from the cluster" in p.what for p in h_workers.problems)
 
 
-@_bug(12, "Failed/Evicted pod in ate-system satisfies _ESSENTIAL component check")
 def test_p1_12b_health_failed_or_job_pod_does_not_satisfy_essential_component():
     """Issue P1-12b: Evicted/Failed pod in ate-system satisfies _ESSENTIAL and hides missing ate-api-server."""
     items = [
@@ -559,7 +533,6 @@ def test_p1_12b_health_failed_or_job_pod_does_not_satisfy_essential_component():
     assert any("ate-api-server" in p.what for p in problems)
 
 
-@_bug(12, "STARTING_SECONDS=300 masks CrashLoopBackOff pods for 5 minutes")
 def test_p1_12c_health_reports_crashloopbackoff_pod_even_when_younger_than_300s():
     """Issue P1-12c (live GKE repro): STARTING_SECONDS=300 hides CrashLoopBackOff pods for 5 minutes."""
     crashing = _k8s_pod(
@@ -579,7 +552,6 @@ def test_p1_12c_health_reports_crashloopbackoff_pod_even_when_younger_than_300s(
     assert any("ate-controller-abc" in p.detail for p in problems)
 
 
-@_bug(13, "cluster.py crashes on Go JSON null slices, non-dict log lines, and invalid UTF-8")
 def test_p1_13_cluster_handles_null_json_slices_nondict_logs_and_invalid_utf8(monkeypatch):
     """Issue P1-13: cluster.py crashes on Go JSON null slices, non-dict log lines, and non-UTF-8 bytes."""
     monkeypatch.setattr(cluster, "run", lambda *a, **kw: _completed(0, "null\n"))
@@ -601,7 +573,6 @@ def test_p1_13_cluster_handles_null_json_slices_nondict_logs_and_invalid_utf8(mo
     assert res.returncode == 0
 
 
-@_bug(14, "Corrupt null entries in tutor-memory.json or progress.json crash startup/check")
 def test_p1_14a_corrupt_tutor_memory_or_progress_does_not_crash_startup_or_check(monkeypatch):
     """Issue P1-14a: Null entries in tutor-memory.json or progress.json crash create_app() / record_check()."""
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -618,7 +589,6 @@ def test_p1_14a_corrupt_tutor_memory_or_progress_does_not_crash_startup_or_check
     assert entry["passed"] is True
 
 
-@_bug(14, "Setup final save() loads Settings before 60s worker_image(), losing concurrent edits")
 def test_p1_14b_setup_save_does_not_clobber_concurrent_settings_update(monkeypatch):
     """Issue P1-14b: Setup's final save() loads Settings before 60s worker_image(), losing concurrent updates."""
     entered = threading.Event()
@@ -645,7 +615,6 @@ def test_p1_14b_setup_save_does_not_clobber_concurrent_settings_update(monkeypat
     assert config.Settings.load().agent_port == 9099
 
 
-@_bug(14, "Concurrent modelaccess.vertex_token() refresh error raises AttributeError")
 def test_p1_14c_vertex_token_concurrent_refresh_error_does_not_raise_attribute_error(monkeypatch):
     """Issue P1-14c: Concurrent vertex_token() refresh failure sets _credentials=None, crashing sibling thread."""
     import google.auth.exceptions
@@ -685,7 +654,6 @@ def test_p1_14c_vertex_token_concurrent_refresh_error_does_not_raise_attribute_e
     assert not errors, f"Unexpected non-ModelAccessError: {errors}"
 
 
-@_bug(15, "start.sh requires Perl shasum, missing on minimal Linux")
 def test_p1_15a_start_sh_works_without_shasum_on_linux():
     """Issue P1-15a: start.sh requires Perl `shasum`, which is missing on minimal Linux distributions."""
     script = (config.REPO_ROOT / "start.sh").read_text()
@@ -693,7 +661,6 @@ def test_p1_15a_start_sh_works_without_shasum_on_linux():
     assert "shasum -a 256" not in script or "sha256sum" in script or "hashlib" in script
 
 
-@_bug(15, "Relative TUTORIAL_STATE_DIR/TUTORIAL_WORKSPACE_DIR not resolved to absolute paths")
 def test_p1_15b_relative_tutorial_state_dir_resolves_to_absolute_path(tmp_path):
     """Issue P1-15b: Relative TUTORIAL_STATE_DIR stays relative, crashing Path.as_uri() and breaking KUBECONFIG."""
     env = {**os.environ, "TUTORIAL_STATE_DIR": "rel_state", "TUTORIAL_WORKSPACE_DIR": "rel_ws"}
@@ -706,7 +673,6 @@ def test_p1_15b_relative_tutorial_state_dir_resolves_to_absolute_path(tmp_path):
     assert out == "True True"
 
 
-@_bug(18, "evidence.py is hardcoded to Chapters 1-2 (alice/bob/carol, v1/v2)")
 def test_p1_18_evidence_collects_ch3_to_ch5_templates_actors_tags_and_policies(monkeypatch):
     """Issue P1-18 (live GKE repro): evidence.py only collects Ch 1-2 actors/templates/carol policy."""
     monkeypatch.setattr(cluster, "ate", lambda *args, **kw: _completed(0, "ok\n"))
@@ -736,7 +702,6 @@ def test_p1_18_evidence_collects_ch3_to_ch5_templates_actors_tags_and_policies(m
 # =============================================================================
 
 
-@_bug(19, "cluster._in_registry and health._latest caches survive teardown")
 def test_p2_19_teardown_clears_in_registry_and_health_caches(monkeypatch, tmp_path):
     """Issue P2-19: cluster._in_registry and health._latest survive teardown, causing stale passes."""
     config.Settings(cluster="existing", registry="localhost:5001", platform="linux/amd64").save()
@@ -755,7 +720,6 @@ def test_p2_19_teardown_clears_in_registry_and_health_caches(monkeypatch, tmp_pa
         health.forget()
 
 
-@_bug(20, "egress_policy/inject_the_key false-pass on TimeoutError and empty replies")
 def test_p2_20a_egress_policy_and_inject_the_key_reject_timeout_and_empty_reply(monkeypatch):
     """Issue P2-20a: egress_policy false-passes on TimeoutError; inject_the_key false-passes on empty reply."""
     from tutor.checks import a_real_model
@@ -824,7 +788,6 @@ def test_p2_20a_egress_policy_and_inject_the_key_reject_timeout_and_empty_reply(
     assert checks.run("inject_the_key", config.Settings(model_access="api-key")).passed is False
 
 
-@_bug(20, "Local-only Ch 3 steps omit needs_cluster: false")
 def test_p2_20b_local_only_state_that_lasts_steps_set_needs_cluster_false():
     """Issue P2-20b: Local-only Ch 3 steps omit needs_cluster: false."""
     course = lessons.load_course()
@@ -832,7 +795,6 @@ def test_p2_20b_local_only_state_that_lasts_steps_set_needs_cluster_false():
     assert course.step("state-that-lasts/03-keep-the-conversation")[1].needs_cluster is False
 
 
-@_bug(21, "kubectl parser bypassed by leading flags, attached short flags, and --watch=false")
 def test_p2_21_kubectl_parser_handles_leading_flags_attached_short_flags_and_false_booleans():
     """Issue P2-21: kubectl allowlist & background classifier bypassed by leading/attached flags."""
     with pytest.raises(runner.CommandError):
@@ -843,7 +805,6 @@ def test_p2_21_kubectl_parser_handles_leading_flags_attached_short_flags_and_fal
     assert runner.parse("kubectl get pods --watch=false").background is False
 
 
-@_bug(22, "Stopping a background job leaves stale PID in background-jobs.json")
 def test_p2_22a_stop_job_clears_background_jobs_file(monkeypatch, tmp_path):
     """Issue P2-22a: Stopping a background job never removes its PID from background-jobs.json."""
     workspace.write("agent.py", "import time\ntime.sleep(60)\n")
@@ -857,7 +818,6 @@ def test_p2_22a_stop_job_clears_background_jobs_file(monkeypatch, tmp_path):
             assert json.loads(rec_path.read_text())["jobs"] == []
 
 
-@_bug(22, "FrontDoor.stop() skips process-group kill when frontdoor.py already exited")
 def test_p2_22b_frontdoor_cleanup_kills_child_proxies_after_frontdoor_crash():
     """Issue P2-22b: FrontDoor.stop() returns early when frontdoor.py crashed, leaking child proxies."""
     pid_file = config.WORKSPACE_DIR / "child.pid"
@@ -887,7 +847,6 @@ def test_p2_22b_frontdoor_cleanup_kills_child_proxies_after_frontdoor_crash():
             pass
 
 
-@_bug(22, "localapp.http_request() misses http.client.HTTPException")
 def test_p2_22c_http_request_catches_http_client_exceptions():
     """Issue P2-22c: http_request() lets http.client.BadStatusLine escape instead of returning (0, ...)."""
     sock = socket.create_server(("127.0.0.1", 0))
@@ -906,7 +865,6 @@ def test_p2_22c_http_request_catches_http_client_exceptions():
     assert status == 0 and isinstance(body, str)
 
 
-@_bug(23, "POST /api/settings deletes saved key before rejecting invalid request with 400")
 def test_p2_23a_invalid_settings_request_does_not_delete_saved_key(monkeypatch, tmp_path):
     """Issue P2-23a: POST /api/settings deletes GEMINI_KEY_FILE before rejecting invalid agent_port with 400."""
     with _make_client(monkeypatch, tmp_path) as client:
@@ -916,7 +874,6 @@ def test_p2_23a_invalid_settings_request_does_not_delete_saved_key(monkeypatch, 
         assert config.GEMINI_KEY_FILE.exists()
 
 
-@_bug(23, "OpenAICompatibleProvider raises uncaught httpx.InvalidURL instead of TutorError")
 def test_p2_23b_openai_compat_invalid_url_raises_tutor_error():
     """Issue P2-23b: Malformed tutor_base_url raises uncaught httpx.InvalidURL instead of TutorError."""
     provider = OpenAICompatibleProvider("m", "http://localhost:badport/v1")
@@ -924,7 +881,6 @@ def test_p2_23b_openai_compat_invalid_url_raises_tutor_error():
         asyncio.run(provider.generate("sys", [Message("user", "hi")]))
 
 
-@_bug(23, "workspace.write() returns HTTP 500 IsADirectoryError on directory targets")
 def test_p2_23c_workspace_directory_or_symlink_returns_400_not_500(monkeypatch, tmp_path):
     """Issue P2-23c: Directory at target filename raises IsADirectoryError (500) on PUT /api/files/{name}."""
     with _make_client(monkeypatch, tmp_path) as client:
@@ -933,14 +889,12 @@ def test_p2_23c_workspace_directory_or_symlink_returns_400_not_500(monkeypatch, 
         assert resp.status_code == 400
 
 
-@_bug(24, "Vertex multi-regional us/eu hosts generate invalid us-aiplatform/eu-aiplatform")
 def test_p2_24a_vertex_multi_regional_us_eu_hosts():
     """Issue P2-24a: Vertex AI multi-regional locations us/eu use aiplatform.{loc}.rep.googleapis.com."""
     assert modelaccess.ModelAccess("vertex", "my-project-123", "us").host == "aiplatform.us.rep.googleapis.com"
     assert modelaccess.ModelAccess("vertex", "my-project-123", "eu").host == "aiplatform.eu.rep.googleapis.com"
 
 
-@_bug(24, "gke._LOCATION rejects valid two-digit GCP regions europe-west10/12")
 def test_p2_24b_gke_validate_accepts_two_digit_gcp_regions():
     """Issue P2-24b: gke._LOCATION rejects valid two-digit GCP regions europe-west10 / europe-west12."""
     assert gke.validate("my-project-123", "europe-west10-a", "substrate-tutorial") == (
@@ -955,7 +909,6 @@ def test_p2_24b_gke_validate_accepts_two_digit_gcp_regions():
     )
 
 
-@_bug(24, "gke._delete_disks() erases tracked orphaned disks from other projects")
 def test_p2_24c_delete_disks_preserves_other_project_entries(monkeypatch):
     """Issue P2-24c: gke._delete_disks() erases tracked orphaned disks belonging to other projects."""
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -974,7 +927,6 @@ def test_p2_24c_delete_disks_preserves_other_project_entries(monkeypatch):
     assert disk_a in json.loads(gke._disks_file().read_text())
 
 
-@_bug(24, "gke.GKE_TOOLS_DIR is frozen at import time instead of using config.STATE_DIR")
 def test_p2_24d_gke_tools_dir_follows_patched_state_dir():
     """Issue P2-24d: gke.GKE_TOOLS_DIR is frozen at import time instead of using config.STATE_DIR."""
     steps = gke.teardown_steps("my-project-123", "us-west1-c", "my-cluster")
@@ -982,7 +934,6 @@ def test_p2_24d_gke_tools_dir_follows_patched_state_dir():
     assert str(config.STATE_DIR) in cleanup_cmd
 
 
-@_bug(25, "Recycled job ID after restart causes Explain This to explain wrong command")
 def test_p2_25_explain_rejects_recycled_job_id_from_previous_server_run(monkeypatch, tmp_path):
     """Issue P2-25: After restart, Explain This passes recycled job ID '1' and explains the wrong command."""
     seen: list[str] = []
@@ -1022,7 +973,6 @@ def test_p2_25_explain_rejects_recycled_job_id_from_previous_server_run(monkeypa
 # =============================================================================
 
 
-@_bug(27, "health._seconds_since fails on fractional RFC3339; missing kind-registry ignored")
 def test_p3_27a_health_seconds_since_parses_fractional_rfc3339_and_detects_missing_registry(monkeypatch):
     """Issue P3-27a: _seconds_since() returns 0.0 on fractional seconds; missing kind-registry reports healthy."""
     assert health._seconds_since("2026-01-01T00:00:00.500000Z", NOW) > 0
@@ -1043,7 +993,6 @@ def test_p3_27a_health_seconds_since_parses_fractional_rfc3339_and_detects_missi
     assert health.look(config.Settings(cluster="kind")).ok is False
 
 
-@_bug(27, "prompts.build_context() leaves console command unescaped against </evidence>")
 def test_p3_27b_prompts_build_context_escapes_console_command_delimiters():
     """Issue P3-27b: prompts.build_context() leaves console command unescaped (`</console></evidence>`)."""
     ctx = prompts.build_context(
@@ -1060,7 +1009,6 @@ def test_p3_27b_prompts_build_context_escapes_console_command_delimiters():
     assert ctx.count("</evidence>") == 1
 
 
-@_bug(27, "config.load_env_file() crashes on malformed =value line and misses export\\tKEY=VAL")
 def test_p3_27c_config_load_env_file_ignores_malformed_empty_key(monkeypatch, tmp_path):
     """Issue P3-27c: config.load_env_file() crashes with OSError on `=broken` line."""
     monkeypatch.delenv("TEST_REVIEW_KEY", raising=False)
@@ -1070,7 +1018,6 @@ def test_p3_27c_config_load_env_file_ignores_malformed_empty_key(monkeypatch, tm
     assert os.environ.get("TEST_REVIEW_KEY") == "hello"
 
 
-@_bug(27, "actor_events() omits --max-log-requests; variable_names() misses {{#if}} vars")
 def test_p3_27d_actor_events_sets_max_log_requests_and_variable_names_finds_if_vars(monkeypatch):
     """Issue P3-27d: actor_events() omits --max-log-requests; lessons.variable_names() omits {{#if}} vars."""
     seen_argv: list[list[str]] = []
@@ -1086,7 +1033,6 @@ def test_p3_27d_actor_events_sets_max_log_requests_and_variable_names_finds_if_v
     assert lessons.variable_names("{{#if VERTEX}}{{HOST}}{{/if}}") == {"VERTEX", "HOST"}
 
 
-@_bug(27, "give_it_a_memory reports passing 2nd 200 status when 1st POST /chat fails")
 def test_p3_27e_give_it_a_memory_reports_first_call_error_detail():
     """Issue P3-27e: give_it_a_memory reports 2nd passing 200 status when 1st POST /chat fails."""
     workspace.write(
@@ -1110,7 +1056,6 @@ def test_p3_27e_give_it_a_memory_reports_first_call_error_detail():
     assert "500" in failed.detail
 
 
-@_bug(27, "suspend_the_idle false-passes when awake=False is set unconditionally on failed suspend")
 def test_p3_27f_suspend_the_idle_catches_unconditional_awake_false(monkeypatch):
     """Issue P3-27f: suspend_the_idle false-passes when learner sets awake=False even if suspend failed."""
     monkeypatch.setattr(

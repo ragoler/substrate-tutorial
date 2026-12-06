@@ -36,7 +36,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import socket
 import sys
 import time
 from pathlib import Path
@@ -50,6 +52,17 @@ from tutor import cluster, config, lessons, modelaccess  # noqa: E402
 
 FAKE_KEY = "fake-key-for-the-walk"
 REAL_MODEL_CHECK = "carol's latest reply comes from the real model"
+# The local port each lesson opens a proxy on, by actor. alice's command names none, and gets the first.
+PROXY_PORTS = {"alice": 8000, "bob": 8001, "carol": 8002, "dave": 8003, "erin": 8004, "frank": 8005, "grace": 8006}
+_PROXY_COMMAND = re.compile(r"^kubectl ate proxy actor (\S+)(?: (\d+):\d+)?(?: |$)")
+
+
+def listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 class Walk:
@@ -104,7 +117,25 @@ class Walk:
         if expect_ok and code != 0:
             print(output)
             raise SystemExit(f"{command!r} exited with {code}")
+        proxy = _PROXY_COMMAND.match(command)
+        if proxy and code == 0:
+            # On a cluster that is far away the proxy takes a few seconds to open its port.
+            # The console returns before that, and the next command would find nothing there.
+            port = int(proxy.group(2) or PROXY_PORTS.get(proxy.group(1), 8000))
+            deadline = time.monotonic() + 30
+            while not listening(port):
+                if time.monotonic() > deadline:
+                    raise SystemExit(f"{command!r} did not open port {port} within 30 seconds")
+                time.sleep(0.5)
         return output
+
+    def open_missing_proxies(self) -> None:
+        """Opens the lessons' proxy for every actor that exists and has none. A walk that begins
+        in the middle of the course needs the ones that earlier steps would have opened."""
+        existing = {a["metadata"]["name"] for a in cluster.list_actors()}
+        for actor, port in PROXY_PORTS.items():
+            if actor in existing and not listening(port):
+                self.run(f"kubectl ate proxy actor {actor} {port}:80 -a {{{{ATESPACE}}}}")
 
     def write_solution(self, step: lessons.Step, name: str) -> None:
         chapter = self.course.chapter(step.chapter)
@@ -164,6 +195,9 @@ class Walk:
             for step in chapter.exercises:
                 if self.start and step.key != self.start:
                     continue
+                if self.start or (self.only and step is chapter.exercises[0]):
+                    # The steps before this one were not walked now, so their proxies may not be open.
+                    self.open_missing_proxies()
                 self.start = ""
                 print(f"\n[{step.index + 1}/{len(chapter.exercises)}] {step.title}")
                 self.client.get(f"/api/steps/{step.key}").raise_for_status()
@@ -472,11 +506,20 @@ class Walk:
         self.expect_fail(step)
         self.actor_state(8005)
         self.actor_state(8006)
+        gone = {(w.get("metadata") or {}).get("name") for w in cluster.list_workers()}
         self.run("kubectl delete pod --all -n {{WORKER_NAMESPACE}}")
-        deadline = time.monotonic() + 120
+        # Two things follow, in no fixed order: Substrate notices that the two actors lost their worker,
+        # and a new worker comes up. The old worker may be listed as active for a moment, or stay listed
+        # as gone, so neither "all workers are active" nor a fixed wait says that both have happened.
+        deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
-            workers = cluster.list_workers()
-            if workers and all((w.get("status") or {}).get("state") == "WORKER_STATE_ACTIVE" for w in workers):
+            crashed = {a["metadata"]["name"] for a in cluster.list_actors() if cluster.actor_state(a) == "ACTOR_STATE_CRASHED"}
+            fresh = [
+                w
+                for w in cluster.list_workers()
+                if (w.get("metadata") or {}).get("name") not in gone and (w.get("status") or {}).get("state") == "WORKER_STATE_ACTIVE"
+            ]
+            if {"frank", "grace"} <= crashed and fresh:
                 break
             time.sleep(3)
         listed = self.run("kubectl ate get actors -a {{ATESPACE}}")
@@ -598,11 +641,23 @@ class Walk:
         while cluster.list_actors() and time.monotonic() < deadline:
             time.sleep(2)
         cluster.ate("delete", "tag", config.TAG_NAME, "-a", config.ATESPACE)
-        listed = cluster.ate_json("get", "actor-templates", "-a", config.ATESPACE) or {}
-        for template in listed.get("actorTemplates", []):
+
+        def templates() -> list[dict]:
+            return (cluster.ate_json("get", "actor-templates", "-a", config.ATESPACE) or {}).get("actorTemplates") or []
+
+        for template in templates():
             cluster.ate("delete", "actor-template", template["metadata"]["name"], "-a", config.ATESPACE)
-        time.sleep(3)
-        cluster.ate("delete", "atespace", config.ATESPACE)
+        # An atespace can be deleted only once it is empty, and the deletes above take a moment to finish.
+        deadline = time.monotonic() + 60
+        while templates() and time.monotonic() < deadline:
+            time.sleep(2)
+        while cluster.atespace_exists(config.ATESPACE):
+            deleted = cluster.ate("delete", "atespace", config.ATESPACE)
+            if deleted.returncode == 0:
+                break
+            if time.monotonic() > deadline + 60:
+                raise SystemExit(f"could not delete atespace {config.ATESPACE}: {cluster.error_text(deleted)}")
+            time.sleep(3)
         cluster.kubectl("delete", "namespace", config.WORKER_NAMESPACE, config.SECRET_NAMESPACE, "--ignore-not-found", timeout=180)
         empty = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k8s-credential-provider-namespace-policy\n  namespace: ate-system\ndata:\n  namespace-policy.yaml: |\n    policies: []\n"
         path = config.STATE_DIR / "empty-grant.yaml"

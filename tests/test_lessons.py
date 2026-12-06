@@ -151,14 +151,50 @@ def test_every_step_renders_with_known_variables():
             assert "{{" not in html.replace("{{index .RepoDigests 0}}", ""), step.key
             assert "#if" not in html and "/if" not in html, step.key
             for hint in step.hints:
-                lessons.substitute(hint, _variables())
+                shown = lessons.render_markdown(lessons.substitute(hint, _variables()))
+                assert "{{" not in shown.replace("{{index .RepoDigests 0}}", ""), (step.key, hint)
+                assert "#if" not in shown and "/if" not in shown, (step.key, hint)
 
 
 def test_every_listed_file_has_a_start_and_a_solution():
     for chapter in _chapters():
         for step in chapter.steps:
             for name in step.files:
-                assert lessons.learner_file(chapter, step.index, name, "solution", _variables()) is not None, (step.key, name)
+                # Without a start the editor would open a file that does not exist.
+                for kind in ("start", "solution"):
+                    assert lessons.learner_file(chapter, step.index, name, kind, _variables()) is not None, (step.key, name, kind)
+
+
+def test_every_file_under_a_lesson_starts_with_the_license_header():
+    """The learner's copy has no header, so the test above cannot tell whether the file in the repository has one."""
+    header = (config.REPO_ROOT / "boilerplate" / "py.txt").read_text().splitlines()
+    files = sorted(config.LESSONS_DIR.glob("*/files/*/*/*"))
+    assert len(files) > 30
+    for path in files:
+        assert path.read_text().splitlines()[: len(header)] == header, path.relative_to(config.LESSONS_DIR)
+        # What the learner gets is the file without it.
+        assert "Copyright" not in lessons.strip_license(path.read_text()), path.relative_to(config.LESSONS_DIR)
+
+
+def test_a_step_that_only_runs_the_agent_on_this_machine_needs_no_cluster():
+    """Such a step must open without a cluster, and a broken cluster must not be blamed for a mistake in it."""
+    from tutor import checks
+    from tutor.checks import state_that_lasts, your_first_actor
+
+    local = {
+        your_first_actor.write_the_agent,
+        your_first_actor.give_it_a_memory,
+        your_first_actor.ready_endpoint,
+        state_that_lasts.notes_in_a_file,
+        state_that_lasts.keep_the_conversation,
+    }
+    checks.names()
+    for chapter in _chapters():
+        for step in chapter.steps:
+            if step.is_page:
+                assert step.needs_cluster is False, step.key
+            else:
+                assert step.needs_cluster is (checks._registry[step.check] not in local), step.key
 
 
 def test_files_carry_over_between_steps():

@@ -23,6 +23,8 @@ from . import config
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_BYTES = 200_000
+# A file the page did not write, such as one copied into the folder, is opened up to this size.
+MAX_READ_BYTES = 2_000_000
 
 
 class WorkspaceError(ValueError):
@@ -36,6 +38,8 @@ def path_for(name: str) -> Path:
     path = config.WORKSPACE_DIR / name
     if path.is_symlink():
         raise WorkspaceError(f"{name} is a link, which the workspace does not follow")
+    if path.is_dir():
+        raise WorkspaceError(f"{name} is a folder, not a file")
     return path
 
 
@@ -55,6 +59,8 @@ def read(name: str) -> str:
     path = path_for(name)
     if not path.is_file():
         raise WorkspaceError(f"{name} does not exist")
+    if path.stat().st_size > MAX_READ_BYTES:
+        raise WorkspaceError(f"{name} is larger than {MAX_READ_BYTES} bytes, which is too large to open here")
     return path.read_text(errors="replace")
 
 

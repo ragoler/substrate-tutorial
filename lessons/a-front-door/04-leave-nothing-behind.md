@@ -7,7 +7,8 @@ check: leave_nothing_behind
 hints:
   - "`close()` loops over `list(users.values())`. For an entry that is awake it runs `ate(\"suspend\", \"actor\", entry[\"actor\"], \"--mode=sync\")` and sets `awake` to false."
   - "`forget(user)` starts with `entry = users.get(user)`, and returns `False` when that is `None`. Then `deleted, _ = ate(\"delete\", \"actor\", entry[\"actor\"])`, and it returns `False` when `deleted` is false."
-  - "After a delete that worked: stop the proxy if there is one, with `entry[\"proxy\"].terminate()`, then `users.pop(user, None)`, and return `True`."
+  - "After a delete that worked: stop the proxy if there is one, with `if entry[\"proxy\"]:` and under it `entry[\"proxy\"].terminate()`. Then `users.pop(user, None)`, and return `True`."
+  - "A user the door has not talked to since it started has no proxy: `entry[\"proxy\"]` is `None`, and calling `terminate()` on it fails. That is what the `if` is for."
 ---
 ## When the door closes
 
@@ -29,7 +30,8 @@ When the door stops, it runs `close()`. That is the place.
 
    - look the user up in `users`, and return `False` if they are not there,
    - delete their actor, and return `False` if that did not work,
-   - stop their proxy, if the door opened one,
+   - stop their proxy, if the door opened one. For a user it has not talked
+     to since it started, `entry["proxy"]` is `None`,
    - take the user out of `users`, and return `True`.
 
    The order matters. A user whose actor could not be deleted must stay in

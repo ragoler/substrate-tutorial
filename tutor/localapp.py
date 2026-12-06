@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import os
 import random
@@ -33,7 +34,10 @@ import urllib.request
 from typing import Any
 
 from . import config, workspace
-from .environment import command_env
+from .environment import command_env, redact
+
+# Requests to this machine go straight there, also when the learner's shell names a proxy for the web.
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class LocalAgentError(RuntimeError):
@@ -44,6 +48,14 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
 
 
 def _free_ports(count: int) -> int:
@@ -65,7 +77,12 @@ def _free_ports(count: int) -> int:
 
 
 class LocalAgent:
-    """Starts agent.py from the workspace on a free port for the life of a with block."""
+    """Starts agent.py from the workspace on a free port for the life of a with block.
+
+    The agent gets a data directory of its own, which is gone afterwards, unless
+    the caller names one in DATA_DIR. A check never reads or writes the files
+    the learner's own runs left in the workspace.
+    """
 
     def __init__(self, env: dict[str, str] | None = None, startup_seconds: float = 8.0):
         self.port = _free_port()
@@ -73,12 +90,22 @@ class LocalAgent:
         self._startup_seconds = startup_seconds
         self._process: subprocess.Popen | None = None
         self._log = tempfile.TemporaryFile(mode="w+")
+        self._data = None if "DATA_DIR" in self._env else tempfile.TemporaryDirectory()
 
     def __enter__(self) -> "LocalAgent":
-        env = os.environ.copy()
-        # Keep an inherited key from reaching the agent unless the caller passes one.
-        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "VERTEX_ACCESS_TOKEN"):
-            env.pop(name, None)
+        try:
+            return self._start()
+        except BaseException:
+            # Nothing calls __exit__ when __enter__ fails.
+            self._stop()
+            self._cleanup()
+            raise
+
+    def _start(self) -> "LocalAgent":
+        # No credential of the learner's reaches the agent unless the caller passes one.
+        env = command_env()
+        if self._data:
+            env["DATA_DIR"] = self._data.name
         env.update(self._env)
         env["PORT"] = str(self.port)
         env["HOST"] = "127.0.0.1"
@@ -93,22 +120,19 @@ class LocalAgent:
         deadline = time.monotonic() + self._startup_seconds
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
-                message = f"agent.py exited right away.\n{self.output()}".strip()
-                self._log.close()
-                raise LocalAgentError(message)
+                raise LocalAgentError(f"agent.py exited right away.\n{self.output()}".strip())
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
                     return self
             except OSError:
                 time.sleep(0.1)
-        self._stop()
-        message = f"agent.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
-        self._log.close()
-        raise LocalAgentError(message)
+        raise LocalAgentError(
+            f"agent.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
+        )
 
     def __exit__(self, *exc: object) -> None:
         self._stop()
-        self._log.close()
+        self._cleanup()
 
     def _stop(self) -> None:
         if self._process and self._process.poll() is None:
@@ -119,10 +143,16 @@ class LocalAgent:
                 self._process.kill()
                 self._process.wait()
 
+    def _cleanup(self) -> None:
+        self._log.close()
+        if self._data:
+            self._data.cleanup()
+
     def output(self) -> str:
+        """The last of what the agent printed, with the learner's credentials taken out."""
         self._log.flush()
         self._log.seek(0)
-        return self._log.read()[-2000:]
+        return redact(self._log.read())[-2000:]
 
     def request(self, method: str, path: str, body: Any = None, timeout: float = 40) -> tuple[int, Any]:
         """Sends a request. Returns the status and the JSON body, or the text if it is not JSON."""
@@ -134,17 +164,19 @@ def http_request(url: str, method: str = "GET", body: Any = None, timeout: float
     headers = {"Content-Type": "application/json"} if data is not None else {}
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _direct.open(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as err:
         status, raw = err.code, err.read()
-    except (urllib.error.URLError, OSError) as err:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
+        # Also an answer that is not HTTP, or one that stops halfway: the learner's server may send anything.
         return 0, f"{type(err).__name__}: {err}"
     text = raw.decode(errors="replace")
     try:
         return status, json.loads(text)
     except json.JSONDecodeError:
         return status, text
+
 
 class ActorProxy:
     """Runs `kubectl ate proxy actor` on a free local port for the life of a with block.
@@ -184,6 +216,7 @@ class ActorProxy:
                 self._process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self._process.kill()
+                self._process.wait()
 
     def request(self, method: str, path: str, body: Any = None, timeout: float = 40) -> tuple[int, Any]:
         return http_request(f"http://127.0.0.1:{self.port}{path}", method, body, timeout)
@@ -255,6 +288,8 @@ elif (verb, kind) == ("create", "egress-policy"):
     if refused("policy"):
         fail("the stand-in was asked to refuse this policy")
 elif (verb, kind) == ("suspend", "actor"):
+    if refused("suspend"):
+        fail("the stand-in was asked to refuse this suspend")
     with Actors() as actors:
         if name not in actors:
             fail("Actor not found")
@@ -309,10 +344,22 @@ class FrontDoor:
         self._idle_seconds = idle_seconds
         self._startup_seconds = startup_seconds
         self._process: subprocess.Popen | None = None
+        self._stopped = False
+        # The actors whose proxy was still listening after the door closed by itself.
+        self.left_open: list[str] = []
         self._home = tempfile.TemporaryDirectory()
         self._log = tempfile.TemporaryFile(mode="w+")
 
     def __enter__(self) -> "FrontDoor":
+        try:
+            return self._start()
+        except BaseException:
+            # Nothing calls __exit__ when __enter__ fails.
+            self.stop()
+            self._cleanup()
+            raise
+
+    def _start(self) -> "FrontDoor":
         home = self._home.name
         with open(os.path.join(home, "actors.json"), "w") as file:
             json.dump(self._actors, file)
@@ -323,7 +370,8 @@ class FrontDoor:
             # A shell wrapper, so a path with a space in it still starts.
             file.write(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(home, 'kubectl.py'))} \"$@\"\n")
         os.chmod(script, 0o755)
-        env = os.environ.copy()
+        # No credential of the learner's reaches the door.
+        env = command_env()
         env.update(
             # The stand-in is the only kubectl the door can find. If it could not
             # start, the door must fail, and never reach the real one and a real cluster.
@@ -342,7 +390,6 @@ class FrontDoor:
             subprocess.run([script, "ate", "get", "actors"], env=env, check=True, capture_output=True, timeout=20)
             os.remove(os.path.join(home, "calls.jsonl"))
         except (OSError, subprocess.SubprocessError) as err:
-            self._cleanup()
             raise LocalAgentError(f"The check could not start its stand-in for kubectl: {err}") from err
         self._process = subprocess.Popen(
             [sys.executable, "-u", str(workspace.path_for("frontdoor.py"))],
@@ -357,41 +404,55 @@ class FrontDoor:
         deadline = time.monotonic() + self._startup_seconds
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
-                message = f"frontdoor.py exited right away.\n{self.output()}".strip()
-                self._cleanup()
-                raise LocalAgentError(message)
+                raise LocalAgentError(f"frontdoor.py exited right away.\n{self.output()}".strip())
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
                     return self
             except OSError:
                 time.sleep(0.1)
-        message = f"frontdoor.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
-        self.stop()
-        self._cleanup()
-        raise LocalAgentError(message)
+        raise LocalAgentError(
+            f"frontdoor.py did not start listening on the port in the PORT environment variable.\n{self.output()}".strip()
+        )
 
     def __exit__(self, *exc: object) -> None:
         self.stop()
         self._cleanup()
 
     def stop(self, grace: float = 5.0) -> bool:
-        """Asks the door to close, the way the console's stop button does. Returns whether it closed by itself."""
-        if not self._process or self._process.poll() is not None:
+        """Asks the door to close, with the signal the console's stop button sends. Returns whether it closed by itself.
+
+        Only the door is asked, not the proxies it started, so that what it
+        leaves running shows: afterwards `left_open` names the actors whose
+        proxy was still there. Then everything the door started is stopped,
+        also when the door itself was already gone.
+        """
+        if not self._process or self._stopped:
             return True
+        self._stopped = True
         closed = True
+        if self._process.poll() is None:
+            try:
+                self._process.terminate()
+                self._process.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                closed = False
+        if closed:
+            # A proxy that was told to stop needs a moment to let go of its port.
+            deadline = time.monotonic() + 2
+            self.left_open = self.open_proxies()
+            while self.left_open and time.monotonic() < deadline:
+                time.sleep(0.1)
+                self.left_open = self.open_proxies()
         try:
-            os.killpg(self._process.pid, signal.SIGTERM)
-            self._process.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            closed = False
-        except ProcessLookupError:
-            pass
-        try:
-            # The door, or anything it left behind.
+            # The door, or anything it left behind. Its group lives on while one member does.
             os.killpg(self._process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         self._process.wait()
+        # What was killed is gone a moment later. Nothing a check started outlives the check.
+        deadline = time.monotonic() + 2
+        while self.open_proxies() and time.monotonic() < deadline:
+            time.sleep(0.05)
         return closed
 
     def _cleanup(self) -> None:
@@ -399,19 +460,39 @@ class FrontDoor:
         self._home.cleanup()
 
     def output(self) -> str:
+        """The last of what the door printed, with the learner's credentials taken out."""
         self._log.flush()
         self._log.seek(0)
-        return self._log.read()[-2000:]
+        return redact(self._log.read())[-2000:]
+
+    def _raw_calls(self) -> list[list[str]]:
+        try:
+            with open(os.path.join(self._home.name, "calls.jsonl")) as file:
+                return [json.loads(line) for line in file if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def proxy_ports(self, actor: str) -> list[int]:
+        """The local ports the door has opened a proxy to this actor on, oldest first."""
+        ports = []
+        for call in self._raw_calls():
+            if call[:4] == ["ate", "proxy", "actor", actor] and len(call) > 4:
+                ports.append(int(call[4].split(":")[0]))
+        return ports
+
+    def open_proxies(self) -> list[str]:
+        """The actors that still have a proxy listening."""
+        found = []
+        for call in self._raw_calls():
+            if call[:3] == ["ate", "proxy", "actor"] and len(call) > 4 and call[3] not in found:
+                if any(_listening(port) for port in self.proxy_ports(call[3])):
+                    found.append(call[3])
+        return found
 
     @property
     def calls(self) -> list[list[str]]:
         """The `kubectl ate` commands the door ran, without the atespace flag, oldest first."""
-        try:
-            with open(os.path.join(self._home.name, "calls.jsonl")) as file:
-                found = [json.loads(line) for line in file if line.strip()]
-        except FileNotFoundError:
-            return []
-        return [[arg for arg in call[1:] if arg not in ("-a", config.ATESPACE)] for call in found]
+        return [[arg for arg in call[1:] if arg not in ("-a", config.ATESPACE)] for call in self._raw_calls()]
 
     def add_actor(self, name: str, state: str = "ACTOR_STATE_SUSPENDED") -> None:
         """Makes an actor appear behind the door's back, as one made by another program would."""

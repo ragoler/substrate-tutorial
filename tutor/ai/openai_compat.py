@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import httpx
 
+from ..environment import redact
 from . import Message, TutorError
 
 
@@ -28,7 +29,12 @@ class OpenAICompatibleProvider:
     def __init__(self, model: str, base_url: str, api_key: str = ""):
         self.model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
+        self._key = api_key
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+    def _safe(self, text: str) -> str:
+        """An error text without the key. A service can repeat the key it was sent."""
+        return redact(text.replace(self._key, "<redacted>") if self._key else text)
 
     async def generate(self, system: str, messages: list[Message]) -> str:
         payload = {
@@ -40,10 +46,10 @@ class OpenAICompatibleProvider:
         try:
             async with httpx.AsyncClient(timeout=90) as client:
                 response = await client.post(self._url, json=payload, headers=self._headers)
-        except httpx.HTTPError as err:
-            raise TutorError(f"Could not reach the model service: {err}") from err
+        except (httpx.HTTPError, httpx.InvalidURL) as err:  # InvalidURL is not an HTTPError
+            raise TutorError(self._safe(f"Could not reach the model service: {err}")) from err
         if response.status_code != 200:
-            raise TutorError(f"The model service answered {response.status_code}: {response.text[:300]}")
+            raise TutorError(self._safe(f"The model service answered {response.status_code}: {response.text[:300]}"))
         try:
             text = response.json()["choices"][0]["message"]["content"].strip()
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as err:

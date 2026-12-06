@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import yaml
 
@@ -178,6 +179,10 @@ def denied_by_default(settings: Settings) -> Results:
     return results
 
 
+# What an answer from the model's host looks like in a reply that reports an error: "HTTP 401", "HTTP Error 403".
+_HTTP_ANSWER = re.compile(r"\bHTTP( Error)? [1-5][0-9][0-9]\b")
+
+
 def _carol_last_reply(results: Results) -> str | None:
     actor = cluster.get_actor("carol")
     if not results.expect("Actor carol exists", actor, "Go back one step and create it."):
@@ -210,11 +215,14 @@ def egress_policy(settings: Settings) -> Results:
     reply = _carol_last_reply(results)
     if reply is None:
         return results
+    # Reaching Google shows as an answer from it: the model's text, or an HTTP status such as 401 for the
+    # placeholder. A failed lookup, a refused or reset connection, a timeout, and no reply at all do not.
+    reached = bool(reply.strip()) and (not reply.startswith(MODEL_ERROR_PREFIX) or bool(_HTTP_ANSWER.search(reply)))
     results.expect(
         "carol's latest reply shows the request now reaches Google",
-        "Name or service not known" not in reply and "URLError" not in reply,
-        f"The latest reply is still a network failure: {reply[:200]}\n"
-        "A new policy takes a few seconds to apply. Send another message.",
+        reached,
+        (f"The latest reply is still a network failure: {reply[:200]}" if reply.strip() else "carol's latest message has no reply yet.")
+        + "\nA new policy takes a few seconds to apply. Send another message.",
     )
     return results
 
@@ -265,9 +273,9 @@ def inject_the_key(settings: Settings) -> Results:
         return results
     results.expect(
         "carol's latest reply comes from the real model",
-        not reply.startswith(MODEL_ERROR_PREFIX),
-        f"The latest reply is still an error: {reply[:300]}\n"
-        "Policy and provider changes take a few seconds to apply. Send another message.",
+        reply.strip() and not reply.startswith(MODEL_ERROR_PREFIX),
+        (f"The latest reply is still an error: {reply[:300]}" if reply.strip() else "carol's latest message has no reply yet.")
+        + "\nPolicy and provider changes take a few seconds to apply. Send another message.",
     )
     results.expect(
         "carol kept the conversation across a suspend",

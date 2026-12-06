@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +63,18 @@ def describe_reply(status: int, body: object, agent: LocalAgent | None = None) -
             tail = "\n".join(lines[-6:]).replace(f"{config.WORKSPACE_DIR}/", "")
             text += f"\nThe agent printed, at the end:\n{tail}"
     return text
+
+
+@contextlib.contextmanager
+def local_agent(env: dict[str, str] | None = None):
+    """Runs the learner's agent with a stand-in for the model, for a check that is not about the model.
+
+    A later version of agent.py calls the model on every message. The stand-in
+    answers it, so an earlier step's check makes no call to the real one.
+    """
+    with FakeModel() as model:
+        with LocalAgent(env={"MODEL_URL": model.url, **(env or {})}) as agent:
+            yield agent
 
 
 def is_history(body: object) -> bool:

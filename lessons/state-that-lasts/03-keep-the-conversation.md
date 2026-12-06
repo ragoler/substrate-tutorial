@@ -4,6 +4,7 @@ part: Files
 summary: Save the conversation in a file too, so a fresh process can pick it up.
 files: [agent.py]
 check: keep_the_conversation
+needs_cluster: false
 hints:
   - "The block replaces the line `history = []` and the comment above it."
   - "After the two `history.append(...)` lines in `do_POST`, add `save_history()` and `since_start[\"answered\"] += 1`."

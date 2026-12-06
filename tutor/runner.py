@@ -62,6 +62,8 @@ class Command:
     env: dict[str, str] = field(default_factory=dict)
     # A port on this machine the command listens on, when the runner chose it.
     port: int = 0
+    # A port on this machine the command opens once it is ready, whoever chose it.
+    listens: int = 0
 
 
 def split(text: str) -> list[str]:
@@ -111,19 +113,74 @@ def _has_flag(args: list[str], *names: str) -> bool:
     return any(arg == name or arg.startswith(name + "=") for arg in args for name in names)
 
 
+def _switched_on(args: list[str], *names: str) -> bool:
+    """True when one of these yes-or-no flags is given and not set to false, as in --watch=false."""
+    for arg in args:
+        name, has_value, value = arg.partition("=")
+        if name in names and not (has_value and value.lower() in ("false", "0")):
+            return True
+    return False
+
+
+# One-letter kubectl flags that take no value, so that others may follow them in one argument, as in -it.
+_KUBECTL_SWITCH_LETTERS = set("itwARhq")
+# The only flags the console accepts before the kubectl command itself.
+_KUBECTL_LEADING_FLAGS = ("-n", "--namespace")
+
+
+def _letters(arg: str) -> str:
+    """The one-letter flags in an argument such as -it or -shttps://host. Empty for anything else.
+
+    kubectl reads -it as -i -t, and -shttps://host as -s with a value. The
+    letters stop at the first flag that takes a value.
+    """
+    if not arg.startswith("-") or arg.startswith("--"):
+        return ""
+    found = ""
+    for letter in arg[1:]:
+        found += letter
+        if letter not in _KUBECTL_SWITCH_LETTERS:
+            break
+    return found
+
+
 def _kubectl(display: str, argv: list[str]) -> Command:
     args = argv[1:]
-    if _has_flag(args, *_KUBECTL_CLUSTER_FLAGS):
+    letters = "".join(_letters(arg) for arg in args)
+    if _has_flag(args, *_KUBECTL_CLUSTER_FLAGS) or "s" in letters:
         raise CommandError("The console always talks to the tutorial's cluster. Leave out flags that choose another one.")
-    if args[:1] == ["edit"] or _has_flag(args, "-i", "-t", "-it", "-ti", "--tty", "--stdin"):
+    # What kubectl is asked to do must come first, so that the console can tell what it is.
+    words = list(args)
+    while words and words[0].startswith("-"):
+        if words[0] in _KUBECTL_LEADING_FLAGS and len(words) > 1:
+            words = words[2:]
+        elif words[0].startswith("--namespace="):
+            words = words[1:]
+        else:
+            raise CommandError(
+                f"Put what kubectl should do before {words[0]}, for example: kubectl get pods -n {config.WORKER_NAMESPACE}"
+            )
+    if words[:1] == ["edit"] or "i" in letters or "t" in letters or _switched_on(args, "--tty", "--stdin"):
         raise CommandError("That needs an interactive terminal. Change the file in the editor and apply it instead.")
     background = (
-        args[:3] == ["ate", "proxy", "actor"]
-        or args[:1] in (["port-forward"], ["proxy"])
-        or _has_flag(args, "-w", "--watch", "--watch-only")
-        or ("logs" in args and _has_flag(args, "-f", "--follow"))
+        words[:3] == ["ate", "proxy", "actor"]
+        or words[:1] in (["port-forward"], ["proxy"])
+        or "w" in letters
+        or _switched_on(args, "--watch", "--watch-only")
+        or ("logs" in words and ("f" in letters or _switched_on(args, "--follow")))
     )
-    return Command(display, argv, background)
+    return Command(display, argv, background, listens=_proxy_port(words))
+
+
+def _proxy_port(words: list[str]) -> int:
+    """The port on this machine that `kubectl ate proxy actor NAME LOCAL:REMOTE` opens. 0 when it cannot be told."""
+    if words[:3] != ["ate", "proxy", "actor"]:
+        return 0
+    for word in words[3:]:
+        local, colon, _ = word.partition(":")
+        if colon and local.isdigit():
+            return int(local)
+    return 0
 
 
 def _docker(display: str, argv: list[str]) -> Command:
@@ -149,9 +206,10 @@ def _curl(display: str, argv: list[str]) -> Command:
     urls = 0
     args = iter(argv[1:])
     for arg in args:
-        name, _, attached = arg.partition("=") if arg.startswith("--") else (arg, "", "")
+        name, has_value, attached = arg.partition("=") if arg.startswith("--") else (arg, "", "")
         if name in _CURL_VALUE_OPTIONS:
-            value = attached if attached else next(args, None)
+            # --data= is an empty value, as curl reads it. The next argument is then an argument of its own.
+            value = attached if has_value else next(args, None)
             if value is None:
                 raise CommandError(f"curl {name} needs a value.")
             if value.startswith("@") and name not in ("-X", "--request", "-m", "--max-time"):
@@ -174,7 +232,9 @@ def _python(display: str, argv: list[str]) -> Command:
     if argv[1:] == ["frontdoor.py"]:
         # The learner's front door. It runs kubectl itself, with the environment every console command gets.
         port = config.FRONT_DOOR_PORT
-        return Command(display, [sys.executable, "-u", "frontdoor.py"], background=True, env={"PORT": str(port)}, port=port)
+        return Command(
+            display, [sys.executable, "-u", "frontdoor.py"], background=True, env={"PORT": str(port)}, port=port, listens=port
+        )
     if argv[1:] != ["agent.py"]:
         raise CommandError(
             "Only python3 agent.py and python3 frontdoor.py are available here. They run your programs on this machine."
@@ -196,7 +256,7 @@ def _python(display: str, argv: list[str]) -> Command:
         env[access.credential_env] = modelaccess.credential(access)
     except modelaccess.ModelAccessError:
         pass  # not configured yet; the agent then sends its placeholder
-    return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env, port=port)
+    return Command(display, [sys.executable, "-u", "agent.py"], background=True, env=env, port=port, listens=port)
 
 
 def port_in_use(port: int) -> bool:
@@ -214,7 +274,10 @@ def _read_only(display: str, argv: list[str]) -> Command:
     for arg in argv[1:]:
         if arg.startswith("-"):
             continue
-        workspace.path_for(arg)  # raises for anything outside the workspace
+        try:
+            workspace.path_for(arg)  # raises for anything outside the workspace
+        except workspace.WorkspaceError as err:
+            raise CommandError(f"{argv[0]} only reads your own files here: {err}.") from err
     return Command(display, argv)
 
 
@@ -237,6 +300,8 @@ class Job:
         self._changed = asyncio.Condition()
         self._process: asyncio.subprocess.Process | None = None
         self._pump_task: asyncio.Task | None = None
+        # Called once when the command has ended, before anyone waiting for it is told.
+        self.on_end = None
 
     @property
     def running(self) -> bool:
@@ -294,21 +359,27 @@ class Job:
         assert self._process and self._process.stdout
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         cleaner = StreamCleaner()
-        while True:
-            data = await self._process.stdout.read(4096)
-            if not data:
-                break
-            text = cleaner.feed(decoder.decode(data))
-            if text:
-                await self._append(text)
-        rest = cleaner.flush()
-        if rest:
-            await self._append(rest)
-        code = await self._process.wait()
-        async with self._changed:
-            self.exit_code = code
-            self.ended = time.time()
-            self._changed.notify_all()
+        try:
+            while True:
+                data = await self._process.stdout.read(4096)
+                if not data:
+                    break
+                text = cleaner.feed(decoder.decode(data))
+                if text:
+                    await self._append(text)
+            # Bytes of a character that was cut off at the end still count as output.
+            rest = cleaner.feed(decoder.decode(b"", final=True)) + cleaner.flush()
+            if rest:
+                await self._append(rest)
+        finally:
+            # Whatever went wrong while reading, the command is recorded as ended once it has.
+            code = await self._process.wait()
+            async with self._changed:
+                self.exit_code = code
+                self.ended = time.time()
+                if self.on_end:
+                    self.on_end()
+                self._changed.notify_all()
 
     async def stream(self):
         """Yields ("out", text) as output arrives, then ("exit", code)."""
@@ -343,6 +414,8 @@ class Job:
             try:
                 os.killpg(self._process.pid, sig)
             except ProcessLookupError:
+                # It ended on its own a moment ago. Wait until that is recorded, so the caller sees it stopped.
+                await self.wait(3.0)
                 break
             if await self.wait(grace):
                 break
@@ -372,14 +445,23 @@ def reap_orphans() -> int:
     try:
         record = json.loads(_jobs_file().read_text())
         owner, entries = record["owner"], record["jobs"]
-    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError):
         return 0
-    if _alive(owner):
+    if not isinstance(owner, int) or not isinstance(entries, list) or _alive(owner):
         return 0
     stopped = 0
     for entry in entries:
-        # Only signal the process if it is still the command that was recorded.
-        current = subprocess.run(["ps", "-o", "command=", "-p", str(entry["pid"])], capture_output=True, text=True).stdout
+        if not isinstance(entry, dict) or not isinstance(entry.get("pid"), int) or not isinstance(entry.get("marker"), str):
+            continue
+        # Only signal the process if it is still the command that was recorded. -ww keeps ps
+        # from cutting the command line at the terminal's width, which it does on Linux even into a pipe.
+        try:
+            current = subprocess.run(
+                ["ps", "-ww", "-o", "command=", "-p", str(entry["pid"])], capture_output=True, text=True, errors="replace", timeout=10
+            ).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            # Without ps nothing can be verified. Keep the record for the next start.
+            return stopped
         if entry["marker"] and entry["marker"] in current:
             try:
                 os.killpg(entry["pid"], signal.SIGTERM)
@@ -405,8 +487,7 @@ class JobManager:
             for job in self._jobs
             if job.running and job._process
         ]
-        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _jobs_file().write_text(json.dumps({"owner": os.getpid(), "jobs": entries}))
+        config.write_atomic(_jobs_file(), json.dumps({"owner": os.getpid(), "jobs": entries}))
 
     def _trim(self) -> None:
         """Forgets the oldest finished commands. A running one is never forgotten."""
@@ -432,6 +513,8 @@ class JobManager:
             raise CommandError(f"{command.argv[0]} is not installed or not on your PATH.") from err
         self._jobs.append(job)
         self._trim()
+        # The record names the commands that are running, so it is written again when one ends.
+        job.on_end = self._record
         self._record()
         if not command.background:
             asyncio.create_task(self._enforce_timeout(job))

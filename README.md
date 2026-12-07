@@ -185,11 +185,13 @@ What was run, and when:
 - **On a local kind cluster**, each chapter was walked end to end, with
   Gemini reached through Vertex AI for both the tutor and the agent. That
   was in late November 2026.
-- **On GKE**, the first two chapters were walked on a cluster that the
-  tutorial created, when they were still one chapter. An independent code
-  review on 2026-12-06 reports walking all five chapters on a GKE cluster it
-  created, with every step passing once the walk waited for an actor's
-  proxy to open its port. The console now waits for that itself.
+- **On GKE**, all five chapters were walked on 2026-12-06, after the fixes
+  described below, on a cluster the tutorial created for the purpose and
+  deleted afterwards, with Gemini reached through Vertex AI. Every step
+  passed. Setup gave the cluster an image repository of its own, and
+  teardown deleted the cluster, that repository, its buckets, and its disk,
+  and left another cluster in the same project alone. An independent code
+  review had walked all five chapters on GKE earlier the same day.
 - **The watch on the cluster and Fix it** were tried on both kinds of
   cluster. On a GKE cluster the router was made unready the way it once
   became on a laptop that slept. The page reported it, the tutor named it,
@@ -198,16 +200,13 @@ What was run, and when:
 
 That review filed 27 issues, and they were fixed afterwards. The fixes come
 with unit tests, among them the review's own, and the fixes to the page were
-tried in a browser against canned answers. Nothing was walked on a cluster
-after the fixes.
+tried in a browser against canned answers. The walk on GKE above ran with
+the fixes. Nothing was walked on a local cluster after them.
 
 Not verified yet:
 
-- Any walk after the fixes of December 2026, on either kind of cluster. The
-  walk script itself changed and has not been run since.
-- The changed setup on a real cluster: a GKE cluster with an image
-  repository of its own, the order of steps for a local cluster, and a
-  cluster you bring.
+- A walk on a local cluster after the fixes of December 2026.
+- The changed setup for a local cluster, and for a cluster you bring.
 - Starting a stopped local cluster or its registry with **Fix it**. The
   unit tests cover it with a stand-in for Docker.
 - The Gemini API key path with a real key.

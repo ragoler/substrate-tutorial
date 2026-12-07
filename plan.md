@@ -110,9 +110,9 @@ last review have not been reviewed themselves.
 - Phase 1 is half done. The repository is public. The proposal issue in
   the Substrate repository is not opened yet. See [section 7](#7-phases).
 - Phase 4 is done, ahead of phase 3: the chapters "State that lasts", "Save
-  points and copies", and "A front door for many users" exist, and each was
-  walked end to end on a local cluster. They have not been walked on GKE.
-  One check of "State that lasts" was tried on a GKE cluster on 2026-12-04.
+  points and copies", and "A front door for many users" exist. Each was
+  walked end to end on a local cluster, and all five chapters were walked
+  on GKE on 2026-12-06.
 - Phase 3 has not started. Until it has, the chapters must be done in
   order: there is no "Prepare this chapter", the chapters share one
   workspace, and the walks do not run in CI. The chapters already use their
@@ -152,20 +152,21 @@ November and early December 2026. None is an item in
 
 ### Known gaps
 
-- **The three newest chapters have not been walked on GKE by this
-  project.** The code review of 2026-12-06 reports that it walked all five
-  there. A walk needs the lessons' fixed ports to be free, which they are
-  not while another copy of the tutorial has proxies open on the same
-  machine.
-- **Nothing was walked on a cluster after the review's fixes**, and the
-  changed setup code has not created or deleted a real cluster yet.
+- **Nothing was walked on a local cluster after the review's fixes.** All
+  five chapters were walked on GKE with them, on 2026-12-06, on a cluster
+  the tutorial created and deleted. The changed setup for a local cluster
+  and for a brought cluster has not run for real.
+- **A walk needs the lessons' fixed ports to be free.** They are not while
+  another copy of the tutorial has proxies open on the same machine, or
+  while another program listens on one of them.
 - **The lessons use fixed ports on the learner's machine**: 8000 to 8009
   for actor proxies, 8090 for the front door, and 8100 and up for the front
   door's actors. Settings can change only the agent's own port. A learner
   whose machine already uses one of the others is stuck.
-- **The walks were last run before the additions above.** Unit tests cover
-  the additions, and they were tried by hand in a browser. The walk script
-  was changed by the review's fixes and has not been run since.
+- **A program that listens on every address of the machine hides from the
+  port test.** On macOS the console's test whether a port is taken reports
+  it free when another program listens on that port on all addresses. A
+  proxy then opens next to it and takes the local requests.
 - **One command in the lessons can print the wrong image.** `docker inspect
   --format '{{index .RepoDigests 0}}'` prints the first registry Docker
   knows the image under. On a machine that pushed the same image to a local

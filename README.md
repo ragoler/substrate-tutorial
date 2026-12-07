@@ -47,6 +47,8 @@ You need:
 
 - Python 3.11 or later
 - [Docker](https://docs.docker.com/get-docker/), with at least 4 GB of memory
+  and `docker buildx`. Docker Desktop includes it. On Linux it is the
+  package `docker-buildx-plugin`.
 - [`kubectl`](https://kubernetes.io/docs/tasks/tools/)
 - [Go](https://go.dev/doc/install), which builds Substrate's installer and CLI
 - `git`
@@ -156,38 +158,61 @@ git ignores `workspace/`, `.tutorial/`, and `.env`.
 
 Open the cluster menu at the top of the page and choose **Delete this
 cluster**. For a local cluster that removes the kind cluster and its
-registry. For a GKE cluster it deletes the cluster, its storage buckets, the
-image repository, and the disks the cluster's volumes used. It keeps the
+registry. For a GKE cluster it deletes the cluster, its storage buckets, its
+own image repository, and the disks the cluster's volumes used. It keeps the
 service accounts and dashboards that other Substrate clusters in the same
-project share.
+project share. A cluster set up by an earlier version of the tutorial pushed
+its images to a repository named `substrate-tutorial` that every cluster in
+the region shared. That repository is kept, because another cluster may use
+it, and the page prints the command that deletes it.
 
-To start the course over on the same cluster, delete `workspace/` and
-`.tutorial/progress.json`.
+To start the course over, delete the cluster as above and set one up again,
+then delete `workspace/`, `.tutorial/progress.json`, and
+`.tutorial/tutor-memory.json`. Deleting only the files is not enough: the
+actors, templates, and worker pool from your first run are still on the
+cluster, so commands fail with "already exists" and some checks pass before
+you did the step. On a cluster you brought, delete those yourself: the
+`tutorial` atespace with what is in it, the namespaces `tutorial-workers`
+and `tutorial-secrets`, and the entry you added to the ConfigMap
+`k8s-credential-provider-namespace-policy` in `ate-system`.
 
 ## Status
 
-The five chapters are complete, and written for Substrate v1.0.1. Each was
-walked end to end on a local kind cluster, with Gemini reached through
-Vertex AI for both the tutor and the agent. Those walks were done before
-the watch on the cluster, the console's handling of background programs,
-and the check on version 4's snapshot setting were added. Unit tests cover
-these, and each was tried by hand in a browser.
+The five chapters are complete, and written for Substrate v1.0.1.
 
-The watch on the cluster and **Fix it** were tried on both kinds of cluster
-the tutorial creates. On a GKE cluster the router was made unready the way
-it once became on a laptop that slept. The page reported it, the tutor
-named it, and Fix restarted it. On a local cluster the same was done with a
-stand-in pod.
+What was run, and when:
+
+- **On a local kind cluster**, each chapter was walked end to end, with
+  Gemini reached through Vertex AI for both the tutor and the agent. That
+  was in late November 2026.
+- **On GKE**, the first two chapters were walked on a cluster that the
+  tutorial created, when they were still one chapter. An independent code
+  review on 2026-12-06 reports walking all five chapters on a GKE cluster it
+  created, with every step passing once the walk waited for an actor's
+  proxy to open its port. The console now waits for that itself.
+- **The watch on the cluster and Fix it** were tried on both kinds of
+  cluster. On a GKE cluster the router was made unready the way it once
+  became on a laptop that slept. The page reported it, the tutor named it,
+  and Fix restarted it. On a local cluster the same was done with a stand-in
+  pod.
+
+That review filed 27 issues, and they were fixed afterwards. The fixes come
+with unit tests, among them the review's own, and the fixes to the page were
+tried in a browser against canned answers. Nothing was walked on a cluster
+after the fixes.
 
 Not verified yet:
 
-- The three newest chapters on GKE, apart from the check that version 4's
-  template saves memory. The first two were walked on a GKE cluster that the
-  tutorial created, when they were still one chapter.
+- Any walk after the fixes of December 2026, on either kind of cluster. The
+  walk script itself changed and has not been run since.
+- The changed setup on a real cluster: a GKE cluster with an image
+  repository of its own, the order of steps for a local cluster, and a
+  cluster you bring.
 - Starting a stopped local cluster or its registry with **Fix it**. The
   unit tests cover it with a stand-in for Docker.
 - The Gemini API key path with a real key.
-- A full run of the course on Linux. Every full run so far was on macOS.
+- A full run of the course on Linux by this project. Every run of ours was
+  on macOS.
 
 ## Working on the tutorial
 

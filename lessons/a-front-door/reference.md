@@ -10,9 +10,9 @@ The program
 - users maps a user's name to {"actor", "awake", "last_used", "port", "proxy", "ready", "setup"}. The learner's functions use the first five.
 - The learner writes four functions: ensure_actor(actor), suspend_idle(), close(), forget(user). Everything below the line "The plumbing" is given: adopt(), open_proxy(), reach(), chat(), watch(), and the web server.
 - ensure_actor: get actor, and return True when it exists; otherwise create actor --template TEMPLATE --tag TAG, and return False when that failed; create egress-policy -f POLICY_FILE, and when that failed delete the actor again and return False; sleep POLICY_SECONDS; return True.
-- suspend_idle: for each entry that is awake and unused for more than IDLE_SECONDS, suspend actor, and set awake to False when that worked.
+- suspend_idle: for each entry that is awake and unused for more than IDLE_SECONDS, suspend actor, and set awake to False only when that worked. An actor whose suspend failed stays awake, so the door tries again.
 - close: for each entry in list(users.values()) that is awake, suspend actor --mode=sync, and set awake to False.
-- forget: look the user up, and return False when unknown; delete actor, and return False when that failed; terminate the proxy if there is one; pop the user; return True.
+- forget: look the user up, and return False when unknown; delete actor, and return False when that failed; terminate the proxy if there is one (entry["proxy"] is None for a user the door has not talked to since it started); pop the user; return True.
 - The door serves POST /chat/NAME {"message": "..."}, GET /users, and DELETE /users/NAME, on port {{FRONT_DOOR_PORT}}. It reaches its actors through local ports from {{FIRST_ACTOR_PORT}} up.
 - python3 frontdoor.py starts it from the console. Its stop button sends SIGTERM, on which the door runs close().
 - On start the door asks Substrate which actors named {{USER_PREFIX}}NAME exist, and treats the running ones as awake.
@@ -31,4 +31,6 @@ Common causes
 - 502 "The door could not prepare an actor": ensure_actor returned False. It still returns False at the start of the chapter. Or the tag {{TAG_NAME}} or the template {{TEMPLATE_V5}} is missing.
 - "That is already running" when starting the door: stop the running copy with its stop button first.
 - Actors stay RUNNING after the door stops: close() is not written yet, or the door was killed before it finished.
+- curl "Empty reply from server" on DELETE /users/NAME, with "'NoneType' object has no attribute 'terminate'" in what the door printed: forget() stops a proxy that does not exist. A user the door only knows from Substrate has entry["proxy"] set to None. Test it with an if first.
+- The door reaches each actor through a local port of its own, counted up from {{FIRST_ACTOR_PORT}}. A port is not used twice while the door runs.
 - A user's actor is CRASHED: revert it with kubectl ate revert actor NAME -a ATESPACE.

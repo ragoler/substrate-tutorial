@@ -39,7 +39,9 @@ WRITE = f"{FIRST}/02-write-the-agent"
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    # Most programs these tests start never open a port. Do not wait long for them to.
+    monkeypatch.setattr("tutor.app.READY_SECONDS", 1.5)
     app = create_app(TOKEN, {HOST})
     with TestClient(app, base_url=f"http://{HOST}") as test_client:
         session = test_client.post("/api/session", json={"token": TOKEN}).json()["session"]

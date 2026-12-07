@@ -19,7 +19,7 @@ import socket
 
 import pytest
 
-from tutor import config
+from tutor import cluster, config, health, modelaccess
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +34,8 @@ def isolated_dirs(tmp_path, monkeypatch):
         "PROGRESS_FILE": state / "progress.json",
         "GEMINI_KEY_FILE": state / "gemini-api-key",
         "VERTEX_TOKEN_FILE": state / "vertex-access-token",
+        "TUTOR_KEY_FILE": state / "tutor-api-key",
+        "SUBSTRATE_DIR": state / "substrate",
         "KUBECONFIG": state / "kubeconfig",
         "BIN_DIR": state / "bin",
     }.items():
@@ -43,6 +45,20 @@ def isolated_dirs(tmp_path, monkeypatch):
         probe.bind(("127.0.0.1", 0))
         monkeypatch.setattr(config, "DEFAULT_LOCAL_AGENT_PORT", probe.getsockname()[1])
     # Tests decide the model access themselves; the developer's environment must not.
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"):
+    for name in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "VERTEX_ACCESS_TOKEN",
+        "TUTOR_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+    ):
         monkeypatch.delenv(name, raising=False)
+    # What one test learned about a cluster or a token must not reach the next.
+    health.forget()
+    cluster.forget_pushed_images()
+    monkeypatch.setattr(modelaccess, "_last_token", "")
+    monkeypatch.setattr(modelaccess, "_earlier_tokens", [])
+    monkeypatch.setattr(modelaccess, "_credentials", None)
     return tmp_path

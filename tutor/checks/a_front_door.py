@@ -55,6 +55,26 @@ def _has(call: list[str], flag: str, value: str) -> bool:
     return any(call[i] == flag and call[i + 1 : i + 2] == [value] for i in range(len(call))) or f"{flag}={value}" in call
 
 
+def _tail(door: FrontDoor) -> str:
+    """The last lines the door printed. A traceback ends with the error itself."""
+    return "\n".join(door.output().strip().splitlines()[-6:]).replace(f"{config.WORKSPACE_DIR}/", "")
+
+
+def _printed(door: FrontDoor, status: int) -> str:
+    """What the door printed, for a request that got no answer or an error: usually a traceback."""
+    return f"\nThe door printed, at the end:\n{_tail(door)}" if status in (0, 500) else ""
+
+
+def _wait_until(done, seconds: float = 3.0) -> bool:
+    """A process that was told to stop needs a moment. Returns whether `done()` came true in time."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if done():
+            return True
+        time.sleep(0.1)
+    return bool(done())
+
+
 def _user_actors() -> list[dict]:
     return [a for a in cluster.list_actors() if (a.get("metadata") or {}).get("name", "").startswith(config.USER_PREFIX)]
 
@@ -158,9 +178,11 @@ def suspend_the_idle(settings: Settings) -> Results:
     if not _door_source(results):
         return results
     busy, idle = f"{config.USER_PREFIX}busy", f"{config.USER_PREFIX}idle"
+    # The stand-in refuses to suspend an actor whose name ends this way.
+    stuck = f"{config.USER_PREFIX}refusedsuspend"
     try:
-        # Both actors are running when the door starts. One user keeps talking.
-        with FrontDoor(actors={busy: _RUNNING, idle: _RUNNING}, idle_seconds=1.5) as door:
+        # All three actors are running when the door starts. One user keeps talking.
+        with FrontDoor(actors={busy: _RUNNING, idle: _RUNNING, stuck: _RUNNING}, idle_seconds=1.5) as door:
             deadline = time.monotonic() + 3.5
             while time.monotonic() < deadline:
                 door.request("POST", "/chat/busy", {"message": "still here"})
@@ -182,11 +204,20 @@ def suspend_the_idle(settings: Settings) -> Results:
                 f"It suspended the same actor {len(_calls(door, 'suspend', 'actor', idle))} times. Set awake to False after a suspend that worked.",
             )
             door.request("POST", "/chat/idle", {"message": "back again"})
-            time.sleep(2.5)
+            # Longer than IDLE_SECONDS by enough for a slow machine: each look now also runs one refused suspend.
+            time.sleep(3.0)
             results.expect(
                 "An actor that was woken again is suspended again when its user goes quiet",
                 len(_calls(door, "suspend", "actor", idle)) == 2,
                 f"After the quiet user came back and left, the door had run {len(_calls(door, 'suspend', 'actor', idle))} suspends for their actor.",
+            )
+            tries = len(_calls(door, "suspend", "actor", stuck))
+            results.expect(
+                "An actor whose suspend failed still counts as awake, and the door tries again",
+                tries >= 2,
+                f"Substrate refused to suspend one actor, and the door tried {tries} time{'' if tries == 1 else 's'}. "
+                "It took the actor for suspended, so the actor keeps its room on the worker and nothing puts it away. "
+                "Set awake to False only when ate() says the suspend worked.",
             )
     except LocalAgentError as err:
         results.fail(_STARTS, str(err))
@@ -222,28 +253,51 @@ def leave_nothing_behind(settings: Settings) -> Results:
                 not _calls(door, "suspend", "actor", asleep),
                 "It suspended an actor that was not awake.",
             )
+            results.expect(
+                "It stops the proxies it opened, and ends without an error",
+                not door.left_open and "Traceback" not in door.output(),
+                (f"A proxy was still running after the door closed, for: {', '.join(door.left_open)}.\n" if door.left_open else "")
+                + f"The door printed, at the end:\n{_tail(door)}\n"
+                "The lines below \"The plumbing\" stop the proxies when the door closes. If you changed them, "
+                "press \"Reset this step's files\" and write your functions again.",
+            )
         with FrontDoor(actors={asleep: _SUSPENDED, woken: _SUSPENDED}, idle_seconds=60) as door:
             door.request("POST", "/chat/woken", {"message": "hello"})
             status, body = door.request("DELETE", "/users/woken")
             results.expect(
                 "DELETE /users/NAME deletes that user's actor",
                 status == 200 and _calls(door, "delete", "actor", woken) and woken not in door.actors,
-                describe_reply(status, body) + "\nWrite forget().",
+                describe_reply(status, body) + _printed(door, status) + "\nWrite forget().",
+            )
+            results.expect(
+                "It also stops the proxy that led to that actor",
+                _wait_until(lambda: woken not in door.open_proxies()),
+                "The proxy the door opened for that user is still running. After a delete that worked, stop it "
+                "with entry[\"proxy\"].terminate().",
             )
             status, body = door.request("GET", "/users")
             listed = [user.get("user") for user in body.get("users", [])] if isinstance(body, dict) else None
             results.expect("The door no longer lists that user", listed == ["asleep"], describe_reply(status, body))
+            # This user's actor exists, but the door has not opened a proxy to it since it started.
+            status, body = door.request("DELETE", "/users/asleep")
+            results.expect(
+                "DELETE also works for a user the door has not talked to since it started",
+                status == 200 and _calls(door, "delete", "actor", asleep) and asleep not in door.actors,
+                describe_reply(status, body) + _printed(door, status)
+                + "\nSuch a user has no proxy: entry[\"proxy\"] is None. Stop the proxy only if there is one.",
+            )
             status, body = door.request("DELETE", "/users/nobody")
             results.expect("DELETE for a user the door does not know answers 404", status == 404, describe_reply(status, body))
             # The stand-in refuses to delete an actor whose name ends in a certain way.
-            door.request("POST", "/chat/refuseddelete", {"message": "hello"})
+            made, answer = door.request("POST", "/chat/refuseddelete", {"message": "hello"})
             status, body = door.request("DELETE", "/users/refuseddelete")
             status2, listed = door.request("GET", "/users")
             still = isinstance(listed, dict) and "refuseddelete" in [user.get("user") for user in listed.get("users", [])]
             results.expect(
                 "A user whose actor could not be deleted is not forgotten",
-                status == 502 and still,
-                describe_reply(status, body) + "\nforget() must return False, and keep the user, when the delete did not work.",
+                made == 200 and status == 502 and still,
+                (describe_reply(status, body) if made == 200 else "The door could not serve a new user: " + describe_reply(made, answer))
+                + "\nforget() must return False, and keep the user, when the delete did not work.",
             )
     except LocalAgentError as err:
         results.fail(_STARTS, str(err))

@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import secrets
+import threading
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -28,8 +30,9 @@ LESSONS_DIR = REPO_ROOT / "lessons"
 STATIC_DIR = Path(__file__).parent / "static"
 
 # Everything the tutorial writes lives in these two directories.
-STATE_DIR = Path(os.environ.get("TUTORIAL_STATE_DIR", REPO_ROOT / ".tutorial"))
-WORKSPACE_DIR = Path(os.environ.get("TUTORIAL_WORKSPACE_DIR", REPO_ROOT / "workspace"))
+# Made absolute here: commands run in other directories, and are given these paths.
+STATE_DIR = Path(os.environ.get("TUTORIAL_STATE_DIR") or REPO_ROOT / ".tutorial").expanduser().resolve()
+WORKSPACE_DIR = Path(os.environ.get("TUTORIAL_WORKSPACE_DIR") or REPO_ROOT / "workspace").expanduser().resolve()
 
 SUBSTRATE_DIR = STATE_DIR / "substrate"
 BIN_DIR = STATE_DIR / "bin"
@@ -139,8 +142,24 @@ class Settings:
         return cls(**{k: v for k, v in raw.items() if k in known})
 
     def save(self) -> None:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        write_atomic(SETTINGS_FILE, json.dumps(asdict(self), indent=2) + "\n")
+
+
+def write_atomic(path: Path, text: str, private: bool = False) -> None:
+    """Replaces a file's content in one step, so a reader never finds half of it.
+
+    The text goes to a new file next to the target, which then takes the
+    target's name. A crash in between leaves the old content in place.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        handle = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+        with os.fdopen(handle, "w") as file:
+            file.write(text)
+        os.replace(scratch, path)
+    finally:
+        scratch.unlink(missing_ok=True)
 
 
 def local_agent_port(settings: Settings | None = None) -> int:
@@ -188,10 +207,7 @@ def gemini_api_key() -> str:
 
 
 def _write_private(path: Path, text: str) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    path.touch(mode=0o600, exist_ok=True)
-    path.chmod(0o600)
-    path.write_text(text)
+    write_atomic(path, text, private=True)
 
 
 def tutor_api_key() -> str:
@@ -258,8 +274,19 @@ def lesson_variables(settings: Settings, images: dict[str, str] | None = None) -
         "TRUST_BUNDLE_DIR": TRUST_BUNDLE_DIR,
         "TRUST_BUNDLE_FILE": TRUST_BUNDLE_FILE,
         "LOCAL_AGENT_PORT": str(local_agent_port(settings)),
-        **modelaccess.lesson_variables(modelaccess.resolve(settings), settings.tutor_model or DEFAULT_GEMINI_MODEL),
+        **modelaccess.lesson_variables(modelaccess.resolve(settings), lesson_model(settings)),
     }
+
+
+def lesson_model(settings: Settings) -> str:
+    """The Gemini model the learner's agent calls.
+
+    It follows the tutor's model only while the tutor uses Gemini. The model
+    of another service, such as a local one, means nothing to Gemini.
+    """
+    if settings.tutor_provider == "openai-compatible":
+        return DEFAULT_GEMINI_MODEL
+    return settings.tutor_model or DEFAULT_GEMINI_MODEL
 
 
 def load_env_file(path: Path | None = None) -> None:
@@ -278,7 +305,9 @@ def load_env_file(path: Path | None = None) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         name, value = line.split("=", 1)
-        name = name.removeprefix("export ").strip()
+        name = re.sub(r"^export\s+", "", name.strip())
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue  # not a variable's name, such as a line that starts with =
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]

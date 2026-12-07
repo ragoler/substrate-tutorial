@@ -47,12 +47,12 @@ def _port_free(port: int) -> bool:
 def _open_in_browser(url: str) -> None:
     """Opens the link through a private file, so the token is not on any command line."""
     page = config.STATE_DIR / "open.html"
-    page.touch(mode=0o600, exist_ok=True)
-    page.chmod(0o600)
     target = html.escape(url, quote=True)
-    page.write_text(
+    config.write_atomic(
+        page,
         f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url={target}">'
-        f'<title>Agent Substrate Tutorial</title><p><a href="{target}">Open the tutorial</a></p>\n'
+        f'<title>Agent Substrate Tutorial</title><p><a href="{target}">Open the tutorial</a></p>\n',
+        private=True,
     )
     webbrowser.open(page.as_uri())
 
@@ -63,6 +63,9 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="do not open the page in a browser")
     args = parser.parse_args()
 
+    if not 1 <= args.port <= 65535:
+        # Port 0 would let the system choose one, and the page is only served under the port it was told.
+        sys.exit("Choose a port between 1 and 65535 with --port.")
     config.load_env_file()
     # The state directory holds credentials and the session link: keep it to this user.
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,18 +90,26 @@ def main() -> None:
         else:
             _open_in_browser(url)
 
+    opener = None
     if not args.no_browser:
         # Only a tutorial that ran before can have a page open: give that page time to call.
-        threading.Timer(6.0 if returning else 1.0, open_unless_already_open).start()
-    # Listen on this machine only: the page can run commands.
-    uvicorn.run(
-        app,
-        host="127.0.0.1",
-        port=args.port,
-        log_level="warning",
-        # Do not wait forever for an open console stream on Ctrl-C; background commands are stopped on exit.
-        timeout_graceful_shutdown=3,
-    )
+        opener = threading.Timer(6.0 if returning else 1.0, open_unless_already_open)
+        # A tutorial that stops before the timer fires must not wait for it, or open a page to nothing.
+        opener.daemon = True
+        opener.start()
+    try:
+        # Listen on this machine only: the page can run commands.
+        uvicorn.run(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            log_level="warning",
+            # Do not wait forever for an open console stream on Ctrl-C; background commands are stopped on exit.
+            timeout_graceful_shutdown=3,
+        )
+    finally:
+        if opener:
+            opener.cancel()
 
 
 if __name__ == "__main__":

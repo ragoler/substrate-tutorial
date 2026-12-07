@@ -113,8 +113,18 @@ def test_a_pod_that_only_just_stopped_being_ready_is_starting_not_broken():
     starting = _pod(name, ready=False, unready_for=health.GRACE_SECONDS - 10)
     assert health.judge("kind", _replace(_healthy(), name, starting), NOW) == ([], [f"pod {name}"])
     # A new pod gets longer: it may be pulling its image, or waiting for a node on GKE.
-    young = _pod(name, ready=False, unready_for=200, metadata={"creationTimestamp": _ago(200)})
+    young = _pod(name, ready=False, unready_for=120, metadata={"creationTimestamp": _ago(120)})
     assert health.judge("gke", _replace(_healthy(), name, young), NOW) == ([], [f"pod {name}"])
+    # One whose container keeps crashing will not get better by waiting, however young it is.
+    crashing = _pod(
+        name,
+        ready=False,
+        unready_for=20,
+        metadata={"creationTimestamp": _ago(20)},
+        statuses=[{"name": "envoy", "ready": False, "restartCount": 2, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}],
+    )
+    problems, settling = health.judge("gke", _replace(_healthy(), name, crashing), NOW)
+    assert settling == [] and "container envoy is waiting: CrashLoopBackOff" in problems[0].detail
     old_enough = _pod(name, ready=False, unready_for=400, metadata={"creationTimestamp": _ago(400)})
     assert len(health.judge("gke", _replace(_healthy(), name, old_enough), NOW)[0]) == 1
     # A pod that runs a job is not expected to be ready, and is never restarted.
@@ -250,7 +260,7 @@ def _broken_router():
 
 @pytest.mark.parametrize("mode", ["kind", "gke"])
 def test_fix_restarts_the_pod_and_nothing_else(commands, mode):
-    ran = commands({"kubectl get nodes,pods": _listing(_broken_router()), "docker inspect -f": (0, "true")})
+    ran = commands({"kubectl get nodes,pods": _listing(_broken_router()), "docker inspect -f": (0, "running")})
     found = health.current(_settings(mode))
     assert not found.ok and found.fixable and found.as_dict()["problems"][0]["fix"]
     done = health.fix(_settings(mode))
@@ -287,15 +297,37 @@ def test_a_local_cluster_that_does_not_answer_says_why(commands):
     found = health.current(_settings("kind"), fresh=True)
     assert not found.reachable and found.problems[0].what.startswith("Docker is not running") and not found.fixable
     # Docker runs, and the cluster's container is stopped: Fix starts it.
-    ran = commands({**unreachable, "docker info": (0, "27.0"), "docker inspect -f": (0, "false")})
+    ran = commands({**unreachable, "docker info": (0, "27.0"), "docker inspect -f": (0, "exited")})
     found = health.current(_settings("kind"), fresh=True)
     assert found.problems[0].what == "Your cluster is stopped." and found.fixable
     assert health.fix(_settings("kind")) == [f"Start container {health.KIND_NODE_CONTAINER}."]
     assert ["docker", "start", health.KIND_NODE_CONTAINER] in ran.ran
+    # So does a paused one, which Fix unpauses, and one that is gone, which only setup brings back.
+    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (0, "paused")})
+    found = health.current(_settings("kind"), fresh=True)
+    assert [problem.action for problem in found.problems] == [["docker", "unpause", "kind-registry"]]
+    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (1, "Error: No such object: kind-registry")})
+    found = health.current(_settings("kind"), fresh=True)
+    assert "is gone" in found.problems[0].what and not found.fixable and "Set the local cluster up again" in found.problems[0].advice
     # A stopped registry is found while the cluster itself answers.
-    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f {{.State.Running}} kind-registry": (0, "false")})
+    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f {{.State.Status}} kind-registry": (0, "exited")})
     found = health.current(_settings("kind"), fresh=True)
     assert [problem.action for problem in found.problems] == [["docker", "start", "kind-registry"]]
+
+
+def test_pods_that_could_not_be_read_are_unknown_not_healthy_and_not_missing(commands):
+    """The cluster answers, and the question about Substrate's pods fails, as a timeout does."""
+    commands({"kubectl get nodes,pods": (1, "request timed out"), "kubectl get nodes": (0, "NAME\nnode-1\n")})
+    found = health.current(_settings("gke"), fresh=True)
+    assert found.reachable and not found.ok and not found.fixable
+    assert [problem.what for problem in found.problems] == ["The cluster answered, but not when asked for part of what the course needs."]
+    assert "ate-system" in found.problems[0].detail and "request timed out" in found.problems[0].detail
+
+
+def test_an_evicted_copy_does_not_stand_in_for_a_part_of_substrate():
+    dead = _pod("ate-api-server-87fbcd8df-4hrfb", ready=False, phase="Failed")
+    problems, _ = health.judge("gke", _replace(_healthy(), "ate-api-server-87fbcd8df-4hrfb", dead), NOW)
+    assert [problem.what for problem in problems] == ["Substrate's ate-api-server is missing from the cluster."]
 
 
 def test_a_gke_cluster_that_does_not_answer_never_asks_docker(commands):
@@ -354,7 +386,7 @@ def test_a_failed_check_and_the_tutor_name_the_cluster_first(client, commands, m
     failing = Results()
     failing.expect("Actor alice is running", False, "no ready atenet-router pods in ate-system")
     monkeypatch.setattr(checks, "run", lambda name, settings: failing)
-    commands({"kubectl get nodes,pods": _listing(_broken_router()), "docker inspect -f": (0, "true")})
+    commands({"kubectl get nodes,pods": _listing(_broken_router()), "docker inspect -f": (0, "running")})
     answer = client.post("/api/check", json={"step": CLUSTER_STEP}).json()
     assert answer["passed"] is False
     first = answer["results"][0]
@@ -371,7 +403,7 @@ def test_a_failed_check_and_the_tutor_name_the_cluster_first(client, commands, m
     assert '<cluster view="health">\nThe router, which carries requests to actors, is not ready.' in context
     assert context.index('<cluster view="health">') < context.index('<cluster view="kubectl')
     # On a healthy cluster neither says anything about it.
-    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (0, "true")})
+    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (0, "running")})
     answer = client.post("/api/check", json={"step": CLUSTER_STEP}).json()
     assert [result["label"] for result in answer["results"]] == ["Actor alice is running"]
     client.post("/api/tutor/ask", json={"step": CLUSTER_STEP, "question": "And now?"})

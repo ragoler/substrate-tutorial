@@ -14,6 +14,7 @@
 
 """A front door: one program that gives every user their own agent on Substrate."""
 
+import itertools
 import json
 import os
 import signal
@@ -51,8 +52,11 @@ FIRST_ACTOR_PORT = int(os.environ.get("FIRST_ACTOR_PORT", "{{FIRST_ACTOR_PORT}}"
 #   "ready":     whether the actor is known to exist
 #   "setup":     a lock, so two messages do not prepare the same actor at once
 users = {}
-# Held only while the door adds or removes a user, or gives out a port.
+# Held only while the door adds or removes a user.
 lock = threading.Lock()
+# The local ports the door gives out, one after another. A port is never given out twice,
+# so a new proxy cannot meet an old one that is still on its way out.
+ports = itertools.count(FIRST_ACTOR_PORT)
 
 
 def ate(*args):
@@ -150,9 +154,7 @@ def reach(user):
                 return None
             entry["ready"] = True
         if entry["proxy"] is None or entry["proxy"].poll() is not None:
-            with lock:
-                taken = [other["port"] for other in users.values() if other["port"]]
-                entry["port"] = max(taken, default=FIRST_ACTOR_PORT - 1) + 1
+            entry["port"] = next(ports)
             entry["proxy"] = open_proxy(entry["actor"], entry["port"])
             if entry["proxy"] is None:
                 return None

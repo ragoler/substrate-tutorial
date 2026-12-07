@@ -8,7 +8,7 @@ needs:
   model: true
 since: "1.0"
 verified: "1.0.1"
-revision: 1
+revision: 2
 uses:
   - kubectl ate get actor
   - kubectl ate get actors -o json

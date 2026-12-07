@@ -20,7 +20,7 @@ import json
 
 from .. import cluster, config, workspace
 from ..config import Settings
-from ..localapp import LocalAgent, LocalAgentError
+from ..localapp import LocalAgentError
 from . import Results, check
 from .common import (
     AGENT_CPU,
@@ -33,6 +33,7 @@ from .common import (
     expect_running,
     expect_template_basics,
     is_history,
+    local_agent,
 )
 
 
@@ -56,7 +57,7 @@ def write_the_agent(settings: Settings) -> Results:
     if not agent_source(results):
         return results
     try:
-        with LocalAgent() as agent:
+        with local_agent() as agent:
             results.expect(STARTS_LABEL, True)
             status, body = agent.request("POST", "/chat", {"message": "hello"})
             results.expect(
@@ -77,13 +78,15 @@ def give_it_a_memory(settings: Settings) -> Results:
     if not agent_source(results):
         return results
     try:
-        with LocalAgent() as agent:
+        with local_agent() as agent:
             status, first = agent.request("POST", "/chat", {"message": "first message"})
             status2, second = agent.request("POST", "/chat", {"message": "second message"})
+            first_ok = status == 200 and isinstance(first, dict)
             if not results.expect(
                 "POST /chat still answers with a reply",
-                status == 200 and status2 == 200 and isinstance(first, dict) and isinstance(second, dict),
-                describe_reply(status2, second, agent),
+                first_ok and status2 == 200 and isinstance(second, dict),
+                # Of the two answers, describe the one that went wrong.
+                describe_reply(status2, second, agent) if first_ok else "The first message: " + describe_reply(status, first, agent),
             ):
                 return results
             status, body = agent.request("GET", "/history")
@@ -105,7 +108,7 @@ def give_it_a_memory(settings: Settings) -> Results:
                 history == expected,
                 f"Expected {json.dumps(expected)} but got {json.dumps(history)[:500]}.",
             )
-        with LocalAgent() as agent:
+        with local_agent() as agent:
             status, body = agent.request("GET", "/history")
             results.expect(
                 "The history lives only in process memory: a restarted agent starts empty",
@@ -124,7 +127,7 @@ def ready_endpoint(settings: Settings) -> Results:
     if not agent_source(results):
         return results
     try:
-        with LocalAgent() as agent:
+        with local_agent() as agent:
             status, body = agent.request("GET", "/readyz")
             results.expect("GET /readyz answers 200", status == 200, describe_reply(status, body, agent))
             status, body = agent.request("GET", "/history")
@@ -198,11 +201,14 @@ def worker_pool(settings: Settings) -> Results:
         )
         return results
     results.expect("At least one worker is active", True)
-    capacity = (active[0].get("status") or {}).get("capacity") or {}
+    # After a change to the pool an old worker may still be listed next to the new one. One with room is enough.
+    capacities = [(w.get("status") or {}).get("capacity") or {} for w in active]
+    sizes = [(int(c.get("cpuMillicores") or 0), int(c.get("memoryBytes") or 0)) for c in capacities]
+    cpu, memory = max(sizes)
     results.expect(
         "A worker has room for three agents: 1 CPU and 1Gi of memory",
-        int(capacity.get("cpuMillicores", 0)) >= 3 * AGENT_CPU and int(capacity.get("memoryBytes", 0)) >= 3 * AGENT_MEMORY,
-        f"The worker offers {capacity.get('cpuMillicores', 0)} millicores and {capacity.get('memoryBytes', 0)} bytes of memory. "
+        any(c >= 3 * AGENT_CPU and m >= 3 * AGENT_MEMORY for c, m in sizes),
+        f"The largest active worker offers {cpu} millicores and {memory} bytes of memory. "
         "Set the limits to cpu \"1\" and memory 1Gi, apply the file again, and wait for the new worker.",
     )
     return results

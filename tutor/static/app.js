@@ -44,6 +44,8 @@ const state = {
 
 const SESSION_KEY = "tutor-session";
 let session = sessionStorage.getItem(SESSION_KEY) || "";
+// The timers that ask the runner again and again. They stop when the page loses the tutorial.
+const polls = [];
 
 // Which version of this script the page runs: the "v" in the script's own address.
 // The server compares it with the script it has now, and tells a page that was
@@ -62,12 +64,14 @@ function reloadOnce() {
 async function openSession() {
   const match = location.hash.match(/token=([^&]+)/);
   if (match) {
-    history.replaceState(null, "", location.pathname);
     const response = await fetch("/api/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: decodeURIComponent(match[1]) }),
     });
+    // Only once the runner has answered: if it could not be reached, the link in the
+    // address bar still holds the token, and a reload tries again.
+    history.replaceState(null, "", location.pathname);
     if (response.ok) {
       session = (await response.json()).session;
       sessionStorage.setItem(SESSION_KEY, session);
@@ -76,16 +80,33 @@ async function openSession() {
   return Boolean(session);
 }
 
-function showSignedOut(detail) {
-  sessionStorage.removeItem(SESSION_KEY);
+// The page without the tutorial behind it: it has no key, or the runner did not answer.
+// Nothing on it can be used any more, and it stops asking the runner. With `keepKey` the
+// key stays in this tab, so a reload can try again.
+function showSignedOut(detail, { keepKey = false } = {}) {
+  if (!keepKey) sessionStorage.removeItem(SESSION_KEY);
   session = "";
+  for (const timer of polls.splice(0)) clearInterval(timer);
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  for (const control of document.querySelectorAll(".topbar button, .topbar select")) control.disabled = true;
+  $("chapter-nav").hidden = true;
+  $("map-button").hidden = true;
   document.querySelector("main").hidden = true;
   $("map").hidden = true;
   $("signed-out").hidden = false;
   $("signed-out-detail").textContent = detail || "";
 }
 
+// Why the runner refused a request, as a sentence. A malformed request comes back as a list of findings.
+function describeRefusal(detail) {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map((item) => (item && item.msg) || JSON.stringify(item)).join(" ");
+  return JSON.stringify(detail);
+}
+
 async function api(path, options = {}) {
+  // A page that has lost its key asks for nothing more.
+  if (!session) throw new Error("not signed in");
   const init = { method: options.method || "GET", headers: { "X-Tutor-Session": session, "X-Tutor-Page": PAGE_VERSION } };
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -103,33 +124,48 @@ async function api(path, options = {}) {
       detail = body.detail || detail;
       if (response.status === 409 && body.reload) reloadOnce();
     } catch (_) { /* not JSON */ }
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw new Error(describeRefusal(detail));
   }
   return options.raw ? response : response.json();
 }
 
 // Reads a response body of newline-delimited JSON, calling onEvent for each line.
+// The last line counts also when no newline follows it. A line that was cut off is an
+// error. Whether the stream ended before its last event is for the caller to notice.
 async function readEvents(response, onEvent) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  const emit = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch (_) {
+      throw new Error("the answer was cut off");
+    }
+    onEvent(event);
+  };
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
     let newline;
     while ((newline = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
-      if (line.trim()) onEvent(JSON.parse(line));
+      emit(line);
     }
+    if (done) break;
   }
+  emit(buffer);
 }
 
 // Asks the learner to confirm something, in a dialog of the page's own.
 // Resolves to true when they confirm, and to false when they cancel or press Escape.
 function ask({ title, message, confirm, danger = false }) {
   const dialog = $("confirm-dialog");
+  // One question at a time. A second click on the button that asked changes nothing.
+  if (dialog.open) return Promise.resolve(false);
   const ok = $("confirm-ok");
   const cancel = $("confirm-cancel");
   $("confirm-title").textContent = title;
@@ -179,9 +215,13 @@ const editor = CodeMirror($("editor-host"), {
   },
 });
 const documents = new Map(); // file name -> CodeMirror.Doc
+
+// Saving. Every file that was edited is written, one write at a time. So no edit is
+// lost when the learner goes to another file or step while a save is still due, and
+// two writes of one file cannot arrive in the wrong order.
+const unsaved = new Set(); // the files edited since they were last written
 let saveTimer = null;
-let saveName = null; // the file the pending timer will save
-let pendingSave = null;
+let saving = Promise.resolve(); // the writes so far, in order
 
 function modeFor(name) {
   if (name.endsWith(".py")) return "python";
@@ -190,12 +230,41 @@ function modeFor(name) {
   return null;
 }
 
+// The file whose text is in the editor. It can differ from the tab being opened,
+// whose text is still on its way.
+function fileInEditor() {
+  const shown = editor.getDoc();
+  for (const [name, doc] of documents) if (doc === shown) return name;
+  return null;
+}
+
+// The editor cannot be typed in while files are being swapped under it.
+let editorLocks = 0;
+
+function lockEditor() {
+  editorLocks += 1;
+  editor.setOption("readOnly", true);
+}
+
+function unlockEditor() {
+  editorLocks -= 1;
+  if (!editorLocks) editor.setOption("readOnly", false);
+}
+
+// Counts the files asked for, so that a slower earlier answer does not take the editor back.
+let opening = 0;
+
 async function openFile(name, reload = false) {
+  const mine = ++opening;
   await flushSave();
-  if (!documents.has(name) || reload) {
+  // Read again from disk: the copy the editor had is no longer the truth.
+  if (reload) documents.delete(name);
+  if (!documents.has(name)) {
     const file = await api(`/api/files/${encodeURIComponent(name)}`);
+    if (mine !== opening) return; // another file was asked for meanwhile, and reads this one itself if it needs it
     documents.set(name, CodeMirror.Doc(file.content, modeFor(name)));
   }
+  if (mine !== opening) return;
   state.openFile = name;
   if (!state.step.files.includes(name) && !state.extraTabs.includes(name)) state.extraTabs.push(name);
   editor.swapDoc(documents.get(name));
@@ -208,44 +277,43 @@ async function openFile(name, reload = false) {
 }
 
 function scheduleSave() {
-  if (!state.openFile) return;
+  const name = fileInEditor();
+  if (!name) return;
+  unsaved.add(name);
   $("save-status").textContent = "Saving...";
   clearTimeout(saveTimer);
-  saveName = state.openFile;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    pendingSave = save(saveName);
-  }, 400);
+  saveTimer = setTimeout(flushSave, 400);
 }
 
-async function save(name) {
-  const doc = documents.get(name);
-  if (!doc) return;
-  try {
-    await api(`/api/files/${encodeURIComponent(name)}`, { method: "PUT", body: { content: doc.getValue() } });
-    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    $("save-status").textContent = `${name} saved automatically at ${time}`;
-  } catch (err) {
-    $("save-status").textContent = `Could not save ${name}: ${err.message}`;
+async function writeUnsaved() {
+  for (const name of [...unsaved]) {
+    unsaved.delete(name);
+    const doc = documents.get(name);
+    if (!doc) continue;
+    try {
+      await api(`/api/files/${encodeURIComponent(name)}`, { method: "PUT", body: { content: doc.getValue() } });
+      const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      $("save-status").textContent = `${name} saved automatically at ${time}`;
+    } catch (err) {
+      // Still to be written: the next save tries again.
+      unsaved.add(name);
+      $("save-status").textContent = `Could not save ${name}: ${err.message}`;
+    }
   }
 }
 
 // Makes sure what is on disk matches the editor before a command or check reads it.
-async function flushSave() {
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    // Save the file the edit was made in, even if another file or step is being opened now.
-    pendingSave = save(saveName);
-  }
-  if (pendingSave) await pendingSave;
-  pendingSave = null;
+function flushSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  saving = saving.then(writeUnsaved);
+  return saving;
 }
 
 async function saveNow() {
-  if (!state.openFile) return;
+  const name = fileInEditor();
+  if (name) unsaved.add(name);
   await flushSave();
-  await save(state.openFile);
 }
 
 editor.on("change", (_, change) => { if (change.origin !== "setValue") scheduleSave(); });
@@ -258,7 +326,10 @@ function tabNames() {
 }
 
 async function renderTabs() {
-  const existing = (await api("/api/files")).files;
+  let existing = [];
+  try {
+    existing = (await api("/api/files")).files;
+  } catch (_) { /* the tabs still show the files the page knows */ }
   const names = tabNames();
   const tabs = $("tabs");
   tabs.replaceChildren();
@@ -352,15 +423,17 @@ function renderOutline() {
   select.replaceChildren();
   let part = null;
   let group = null;
-  state.steps.forEach((step, index) => {
+  let number = 0; // counts the steps to pass. A page to read has no number.
+  for (const step of state.steps) {
     if (step.part !== part) {
       part = step.part;
       group = document.createElement("optgroup");
       group.label = part;
       select.append(group);
     }
-    group.append(new Option(step.page ? step.title : `${step.passed ? "✓ " : ""}${index + 1}. ${step.title}`, step.id));
-  });
+    if (!step.page) number += 1;
+    group.append(new Option(step.page ? step.title : `${step.passed ? "✓ " : ""}${number}. ${step.title}`, step.id));
+  }
   if (state.step) select.value = state.step.id;
   const progress = $("progress");
   progress.replaceChildren();
@@ -382,7 +455,11 @@ function renderResults(results, passed) {
     list.append(item);
   }
   const done = state.step.next ? "This step is done. Press Next to go on." : "This step is done. That was the last one: you have finished the chapter.";
-  const summary = element("li", `summary ${passed ? "ok" : ""}`, passed ? done : "Not there yet. Fix the first item marked with a cross and check again.");
+  // A step stays passed once it was. The results shown are those of the latest check, which may have failed since.
+  const notNow = state.step.passed
+    ? "You passed this step earlier. The latest check did not pass: see the items marked with a cross."
+    : "Not there yet. Fix the first item marked with a cross and check again.";
+  const summary = element("li", `summary ${passed ? "ok" : ""}`, passed ? done : notNow);
   list.append(summary);
   if (passed) summary.scrollIntoView({ block: "nearest" });
 }
@@ -400,19 +477,40 @@ function renderNav() {
   }
 }
 
+// Every move to a step or to the map gets a number. An answer that arrives for an
+// earlier move is dropped, so a slow step cannot take the page back from where the
+// learner went next.
+let navigation = 0;
+
 async function loadStep(id) {
+  const mine = ++navigation;
+  const wanted = () => mine === navigation;
   // No typing while the step's files are swapped, so no edit can fall between two files.
-  editor.setOption("readOnly", true);
+  lockEditor();
   try {
-    await loadStepContent(id);
+    await loadStepContent(id, wanted);
+  } catch (err) {
+    // The failure of a move the learner has already left is of no interest.
+    if (wanted()) throw err;
   } finally {
-    editor.setOption("readOnly", false);
+    unlockEditor();
   }
 }
 
-async function loadStepContent(id) {
+// Goes to a step from inside a chapter. When it cannot be opened, the page stays where it is and says why.
+async function goToStep(id) {
+  try {
+    await loadStep(id);
+  } catch (err) {
+    tutorNotice(`That step could not be opened: ${err.message}`, "error");
+    if (state.step) $("step-select").value = state.step.id;
+  }
+}
+
+async function loadStepContent(id, wanted) {
   await flushSave();
   const step = await api(`/api/steps/${id}`);
+  if (!wanted()) return;
   // The step exists and is here: now it is safe to leave the map.
   showChapterView();
   state.step = step;
@@ -426,12 +524,13 @@ async function loadStepContent(id) {
   $("step-meta").textContent = step.page ? step.part : `Step ${step.number} of ${step.total} · ${step.part}`;
   // A page to read has nothing to check.
   $("check-button").hidden = step.page;
+  renderCheckButton();
   $("step-title").textContent = step.title;
   const lesson = $("lesson");
   lesson.innerHTML = step.html; // rendered by the server from the repository's lesson files
   decorateLesson(lesson);
   lesson.scrollTop = 0;
-  renderResults(step.results, step.passed && step.results);
+  renderResults(step.results, Boolean(step.results) && step.results.every((result) => result.ok));
   renderNav();
   $("hint-button").hidden = step.hints === 0;
   $("hint-button").disabled = false;
@@ -439,16 +538,18 @@ async function loadStepContent(id) {
   $("solution-button").hidden = !(step.files.length && (step.passed || step.attempts >= 2));
   $("reset-button").hidden = step.files.length === 0;
   markStepInTutor(step);
+  const outline = state.steps.find((s) => s.id === id);
+  if (outline) outline.passed = step.passed;
+  renderOutline();
   await flushSave();
+  if (!wanted()) return;
   for (const name of step.files) documents.delete(name);
   // A step with no files of its own keeps showing a file the learner opened, if any.
   const kept = state.extraTabs.includes(viewed) ? viewed : state.extraTabs[state.extraTabs.length - 1];
   if (step.files.length) await openFile(step.files[0], true);
   else if (kept) await openFile(kept);
   else await showEmptyEditor();
-  const outline = state.steps.find((s) => s.id === id);
-  if (outline) outline.passed = step.passed;
-  renderOutline();
+  if (!wanted()) return;
   if (step.needs_cluster && !state.cluster.mode) openSetup();
 }
 
@@ -465,7 +566,9 @@ function chapterOf(key) {
 }
 
 async function showMap() {
+  const mine = ++navigation;
   await flushSave();
+  if (mine !== navigation) return; // the learner opened a step meanwhile
   state.view = "map";
   $("map").hidden = false;
   document.querySelector("main").hidden = true;
@@ -621,7 +724,10 @@ function setRunning(job) {
 }
 
 // Ends a command's output with a link that asks the tutor about that command.
-// `about` names it for the server: { command, job } or, for a refused command, { command, message }.
+// `about` names it for the server: { command, job, started } or, for a refused command,
+// { command, message }. The runner numbers its commands from 1 again when it restarts,
+// so the time the command started goes along: the runner then refuses to explain
+// another command that got the same number.
 function explainLink(about) {
   const link = element("button", "explain", "Explain this");
   link.type = "button";
@@ -649,9 +755,13 @@ function offerExplanation(about) {
   if (atBottom) output.scrollTop = output.scrollHeight;
 }
 
+// A command was submitted and has not ended. Until it has, no second one: their
+// output would mix, and only one of them could be stopped.
+let commandPending = false;
+
 async function runCommand(text) {
   const command = text.trim();
-  if (!command) return;
+  if (!command || commandPending) return;
   state.history.push(command);
   state.historyIndex = state.history.length;
   consoleWrite(`$ ${command}\n`, "cmd");
@@ -661,56 +771,68 @@ async function runCommand(text) {
     consoleAtLineStart = true;
     return;
   }
-  await flushSave();
-  let response;
+  commandPending = true;
+  $("console-input").disabled = true;
   try {
-    response = await api("/api/run", { method: "POST", body: { command }, raw: true });
-  } catch (err) {
-    consoleWrite(`${err.message}\n`, "err");
-    offerExplanation({ command, message: err.message });
-    return;
-  }
-  let job = null;
-  let failed = false;
-  try {
-    await readEvents(response, (event) => {
-      // Also for a background command: the input waits until its first lines are shown.
-      if (event.type === "start") {
-        setRunning(event.job);
-        job = event.job.id;
-      }
-      else if (event.type === "out") consoleWrite(event.data);
-      else if (event.type === "exit" && event.code !== 0) {
-        consoleWrite(`(exit code ${event.code})\n`, "err");
-        failed = true;
-      } else if (event.type === "background") {
-        failed = !event.job.running && event.job.exit_code !== 0;
-        if (event.job.running) {
-          // Its first lines are on screen. What it prints later is shown from here on.
-          shownOutput.set(jobKey(event.job), event.job.printed);
-          watchedJobs.set(jobKey(event.job), event.job);
+    await flushSave();
+    let response;
+    try {
+      response = await api("/api/run", { method: "POST", body: { command }, raw: true });
+    } catch (err) {
+      consoleWrite(`${err.message}\n`, "err");
+      offerExplanation({ command, message: err.message });
+      return;
+    }
+    let job = null;
+    let failed = false;
+    let ended = false;
+    try {
+      await readEvents(response, (event) => {
+        // Also for a background command: the input waits until its first lines are shown.
+        if (event.type === "start") {
+          setRunning(event.job);
+          job = event.job;
         }
-        consoleWrite(event.job.running
-          ? "(running in the background; what it prints from now on appears here; stop it with its button above the console)\n"
-          : `(exited with code ${event.job.exit_code})\n`, "note");
-      }
-    });
-  } catch (err) {
-    consoleWrite(`The connection to the runner was lost: ${err.message}\n`, "err");
-  } finally {
-    if (job) offerExplanation({ command, job });
-    setRunning(null);
+        else if (event.type === "out") consoleWrite(event.data);
+        else if (event.type === "exit") {
+          ended = true;
+          if (event.code !== 0) {
+            consoleWrite(`(exit code ${event.code})\n`, "err");
+            failed = true;
+          }
+        } else if (event.type === "background") {
+          ended = true;
+          failed = !event.job.running && event.job.exit_code !== 0;
+          if (event.job.running) {
+            // Its first lines are on screen. What it prints later is shown from here on.
+            shownOutput.set(jobKey(event.job), event.job.printed);
+            watchedJobs.set(jobKey(event.job), event.job);
+          }
+          consoleWrite(event.job.running
+            ? "(running in the background; what it prints from now on appears here; stop it with its button above the console)\n"
+            : `(exited with code ${event.job.exit_code})\n`, "note");
+        }
+      });
+      if (!ended) consoleWrite("The connection to the runner was lost before the command ended.\n", "err");
+    } catch (err) {
+      consoleWrite(`The connection to the runner was lost: ${err.message}\n`, "err");
+    }
+    if (job) offerExplanation({ command, job: job.id, started: job.started });
     // A request to the agent may have made it print something, such as an error. Show that
     // right under the command, and look once more for what arrives a moment later.
     refreshJobs();
     setTimeout(refreshJobs, 700);
     // kubectl, and curl to an actor's proxy, fail when the cluster itself is broken.
     if (failed && /^(kubectl|curl)\b/.test(command)) noteClusterTrouble();
+  } finally {
+    commandPending = false;
+    setRunning(null);
   }
 }
 
 $("console-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (commandPending) return; // what was typed stays in the input
   const input = $("console-input");
   const text = input.value;
   input.value = "";
@@ -826,17 +948,29 @@ function refreshJobs() {
 
 // Checks, hints, solutions ------------------------------------------------------
 
-async function checkWork() {
+const checking = new Set(); // the steps whose check is running
+
+// The button belongs to the step on screen: it waits only while that step is being checked.
+function renderCheckButton() {
   const button = $("check-button");
-  button.disabled = true;
-  button.textContent = "Checking...";
+  const busy = Boolean(state.step) && checking.has(state.step.id);
+  button.disabled = busy;
+  button.textContent = busy ? "Checking..." : "Check my work";
+}
+
+async function checkWork() {
   const checked = state.step.id;
+  if (checking.has(checked)) return;
+  checking.add(checked);
+  renderCheckButton();
   try {
     await flushSave();
     const result = await api("/api/check", { method: "POST", body: { step: checked } });
     const outline = state.steps.find((s) => s.id === checked);
     if (outline && result.passed) outline.passed = true;
     renderOutline();
+    // The map counts what was passed too, and may be what the learner is looking at by now.
+    if (state.view === "map") refreshState().catch(() => {});
     if (state.step.id !== checked) return; // the learner moved on while the check ran
     state.step.passed = state.step.passed || result.passed;
     renderNav();
@@ -853,48 +987,76 @@ async function checkWork() {
     renderResults([{ label: "The check could not run", ok: false, detail: err.message }], false);
     if (/cluster/i.test(err.message)) openSetup();
   } finally {
-    button.disabled = false;
-    button.textContent = "Check my work";
+    checking.delete(checked);
+    renderCheckButton();
   }
 }
 
+let hintOnItsWay = false;
+
 async function showHint() {
-  if (state.hintsShown >= state.step.hints) return;
-  state.hintsShown += 1;
-  const hint = await api(`/api/steps/${state.step.id}/hints/${state.hintsShown}`);
-  tutorMessage("hint", `Hint ${state.hintsShown} of ${state.step.hints}`, hint.html);
-  $("hint-button").textContent = state.hintsShown < state.step.hints ? "Another hint" : "No more hints";
-  $("hint-button").disabled = state.hintsShown >= state.step.hints;
+  const step = state.step;
+  if (hintOnItsWay || state.hintsShown >= step.hints) return;
+  hintOnItsWay = true;
+  const number = state.hintsShown + 1;
+  try {
+    const hint = await api(`/api/steps/${step.id}/hints/${number}`);
+    if (state.step !== step) return; // the learner moved on: the hint belongs to the step they left
+    // Counted only now, so a hint that could not be fetched is not skipped.
+    state.hintsShown = number;
+    tutorMessage("hint", `Hint ${number} of ${step.hints}`, hint.html);
+    $("hint-button").textContent = number < step.hints ? "Another hint" : "No more hints";
+    $("hint-button").disabled = number >= step.hints;
+  } catch (err) {
+    tutorNotice(`The hint could not be shown: ${err.message}`, "error");
+  } finally {
+    hintOnItsWay = false;
+  }
 }
 
 async function showSolution() {
+  const step = state.step;
+  const dialog = $("solution-dialog");
+  if (dialog.open) return;
   let solution;
   try {
-    solution = await api(`/api/steps/${state.step.id}/solution`);
+    solution = await api(`/api/steps/${step.id}/solution`);
   } catch (err) {
     tutorNotice(err.message);
     return;
   }
+  // A second click, or another step, while the answer was on its way.
+  if (dialog.open || state.step !== step) return;
   const body = $("solution-body");
   body.replaceChildren();
   for (const [name, content] of Object.entries(solution.files)) {
     body.append(element("h3", "", name), element("pre", "", content));
   }
-  $("solution-dialog").showModal();
+  dialog.showModal();
 }
 
 async function resetStep() {
+  const step = state.step;
   const confirmed = await ask({
     title: "Reset this step's files?",
     message: "The step's files go back to how the step begins. Your changes to them will be lost.",
     confirm: "Reset the files",
     danger: true,
   });
-  if (!confirmed) return;
-  await flushSave();
-  const result = await api(`/api/steps/${state.step.id}/reset`, { method: "POST" });
-  for (const name of result.files) documents.delete(name);
-  if (result.files.length) await openFile(state.openFile && result.files.includes(state.openFile) ? state.openFile : result.files[0], true);
+  if (!confirmed || state.step !== step) return;
+  // No typing while the files are put back: an edit made now would be written over them.
+  lockEditor();
+  try {
+    await flushSave();
+    const result = await api(`/api/steps/${step.id}/reset`, { method: "POST" });
+    if (state.step !== step) return;
+    for (const name of result.files) documents.delete(name);
+    if (result.files.length) await openFile(state.openFile && result.files.includes(state.openFile) ? state.openFile : result.files[0], true);
+  } catch (err) {
+    tutorNotice(`The files could not be reset: ${err.message}`, "error");
+  } finally {
+    unlockEditor();
+  }
 }
 
 // Tutor -----------------------------------------------------------------------
@@ -947,17 +1109,21 @@ async function tutorRequest(path, body) {
   await flushSave();
   // The answer takes the place of the waiting note, so it stays under the step
   // it belongs to even when the learner has moved on.
-  const settle = (message) => {
+  // The panel follows the answer only when the waiting note was the last thing in
+  // it. A learner who scrolled up or moved on is left where they are.
+  const settle = (build) => {
     const messages = $("tutor-messages");
     const last = waiting === messages.lastChild;
+    const top = messages.scrollTop;
+    const message = build(); // added at the end of the panel, which scrolls to it
     waiting.replaceWith(message);
-    if (last) messages.scrollTop = messages.scrollHeight;
+    messages.scrollTop = last ? messages.scrollHeight : top;
   };
   try {
     const answer = await api(path, { method: "POST", body });
-    settle(tutorMessage("tutor", "Tutor", answer.html));
+    settle(() => tutorMessage("tutor", "Tutor", answer.html));
   } catch (err) {
-    settle(tutorNotice(`The tutor could not answer: ${err.message}`, "error"));
+    settle(() => tutorNotice(`The tutor could not answer: ${err.message}`, "error"));
   }
 }
 
@@ -989,7 +1155,7 @@ async function refreshPreflight() {
   const list = $("preflight");
   list.replaceChildren();
   if (mode === "existing") {
-    $("setup-start").disabled = false;
+    $("setup-start").disabled = followingSetup;
     return;
   }
   list.append(element("li", "", "Checking this machine..."));
@@ -1004,19 +1170,32 @@ async function refreshPreflight() {
       if (!check.ok) item.append(element("em", "", `${check.detail}. ${check.fix}`));
       list.append(item);
     }
-    $("setup-start").disabled = !result.ok;
+    $("setup-start").disabled = !result.ok || followingSetup;
   } catch (err) {
     list.replaceChildren(element("li", "fail", err.message));
   }
 }
 
+// This page is showing a setup or teardown as it runs. The runner knows of the run too,
+// but the page hears of that only when it asks, so it keeps its own word.
+let followingSetup = false;
+
 function openSetup() {
   const dialog = $("setup-dialog");
   if (dialog.open) return;
+  if (followingSetup) {
+    // Closed and opened again during a run: the log and the buttons are as the run left them.
+    dialog.showModal();
+    return;
+  }
   $("setup-log").hidden = true;
   $("setup-status").textContent = state.cluster.mode
     ? `Current cluster: ${describeCluster()}. Setting up another one leaves it running.`
-    : (state.cluster.gke_cluster ? `An unfinished GKE setup left cluster ${state.cluster.gke_cluster} behind.` : "");
+    : state.cluster.gke_cluster
+      ? `An unfinished GKE setup left cluster ${state.cluster.gke_cluster} behind.`
+      : state.cluster.local_left_behind
+        ? "This machine has a local cluster of the tutorial that this copy has not finished setting up. Set up again to use it, or delete it."
+        : "";
   $("setup-delete").hidden = !canDeleteCluster();
   for (const [id, value] of [["gke-project", state.defaults.gke_project], ["gke-location", state.defaults.gke_zone], ["gke-cluster", state.defaults.gke_cluster]]) {
     if (!$(id).value) $(id).value = value || "";
@@ -1030,52 +1209,85 @@ function openSetup() {
   refreshHealth({ fresh: true });
   if (state.setup.running) {
     // A setup is still going from before the page was reopened. Pick it up.
-    followSetup(() => api("/api/setup/events", { raw: true }), state.setup.kind === "teardown" ? "The cluster is gone." : "Your cluster is ready.");
+    followSetup(() => api("/api/setup/events", { raw: true }), state.setup.kind);
     return;
   }
   refreshPreflight();
 }
 
-// Shows a setup or teardown run in the dialog's log as its events arrive. Returns whether it succeeded.
-async function followSetup(request, doneText) {
+// Shows a setup or teardown run in the dialog's log as its events arrive, to its end.
+// `kind` is "setup" or "teardown". Returns whether the run succeeded.
+async function followSetup(request, kind) {
+  if (followingSetup) return false;
+  followingSetup = true;
   const log = $("setup-log");
-  log.hidden = false;
-  log.replaceChildren();
   $("setup-start").disabled = true;
   $("setup-delete").disabled = true;
-  $("setup-status").textContent = "Working...";
   let ok = false;
   try {
-    const response = await request();
-    await readEvents(response, (event) => {
-      if (event.type === "step") {
-        log.append(element("span", "step", `\n[${event.number}/${event.total}] ${event.title}\n`));
-        $("setup-status").textContent = `Step ${event.number} of ${event.total}: ${event.title}`;
-      } else if (event.type === "out") {
-        log.append(event.data);
-      } else if (event.type === "done") {
-        ok = event.ok;
-        $("setup-status").textContent = ok ? doneText : `Stopped at: ${event.failed}`;
+    for (;;) {
+      log.hidden = false;
+      log.replaceChildren();
+      $("setup-status").textContent = "Working...";
+      const doneText = kind === "teardown" ? "The cluster is gone." : "Your cluster is ready.";
+      let finished = false;
+      let refused = "";
+      try {
+        const response = await request();
+        await readEvents(response, (event) => {
+          if (event.type === "step") {
+            log.append(element("span", "step", `\n[${event.number}/${event.total}] ${event.title}\n`));
+            $("setup-status").textContent = `Step ${event.number} of ${event.total}: ${event.title}`;
+          } else if (event.type === "out") {
+            log.append(event.data);
+          } else if (event.type === "done") {
+            finished = true;
+            ok = event.ok;
+            $("setup-status").textContent = ok ? doneText : `Stopped at: ${event.failed}`;
+          }
+          log.scrollTop = log.scrollHeight;
+        });
+      } catch (err) {
+        refused = err.message;
       }
-      log.scrollTop = log.scrollHeight;
-    });
-  } catch (err) {
-    $("setup-status").textContent = err.message;
+      // What the runner says now: which cluster the course uses, and whether a run is still going.
+      try {
+        await refreshState();
+      } catch (err) {
+        if (!finished) $("setup-status").textContent = `The connection to the tutorial was lost: ${err.message}`;
+        break;
+      }
+      if (finished) break;
+      if (!state.setup.running) {
+        $("setup-status").textContent = refused || "The connection was lost before the run ended. Look at the cluster's state above, and run it again if needed.";
+        break;
+      }
+      // The run goes on without this page: another page started it, or the connection
+      // dropped. Follow it from its beginning.
+      await sleep(1000);
+      kind = state.setup.kind || kind;
+      request = () => api("/api/setup/events", { raw: true });
+    }
+  } finally {
+    followingSetup = false;
+    $("setup-start").disabled = false;
+    $("setup-delete").disabled = false;
+    $("setup-delete").hidden = !canDeleteCluster();
   }
-  $("setup-start").disabled = false;
-  $("setup-delete").disabled = false;
-  await refreshState();
-  $("setup-delete").hidden = !canDeleteCluster();
+  refreshHealth({ fresh: true });
+  // The lesson text and its commands name the cluster's registry and platform: show the open step again.
+  if (ok && state.view === "chapter" && state.step) await goToStep(state.step.id);
   return ok;
 }
 
-// A cluster the tutorial knows about, including a GKE setup that stopped partway.
+// A cluster the tutorial knows about, including a setup that stopped partway, on GKE or on this machine.
 function canDeleteCluster() {
-  return Boolean(state.cluster.mode || state.cluster.gke_cluster);
+  return Boolean(state.cluster.mode || state.cluster.gke_cluster || state.cluster.local_left_behind);
 }
 
 async function deleteCluster() {
-  const name = describeCluster() || `GKE ${state.cluster.gke_cluster}`;
+  if (followingSetup) return;
+  const name = describeCluster() || (state.cluster.gke_cluster ? `GKE ${state.cluster.gke_cluster}` : "local (kind)");
   const confirmed = await ask(state.cluster.mode === "existing"
     ? {
       title: "Stop using this cluster?",
@@ -1089,11 +1301,12 @@ async function deleteCluster() {
       danger: true,
     });
   if (!confirmed) return;
-  await followSetup(() => api("/api/setup/teardown", { method: "POST", body: {}, raw: true }), "The cluster is gone.");
+  await followSetup(() => api("/api/setup/teardown", { method: "POST", body: {}, raw: true }), "teardown");
   refreshPreflight();
 }
 
 async function startSetup() {
+  if (followingSetup) return;
   const mode = setupMode();
   const body = {
     mode,
@@ -1112,7 +1325,7 @@ async function startSetup() {
     });
     if (!confirmed) return;
   }
-  const ok = await followSetup(() => api("/api/setup/run", { method: "POST", body, raw: true }), "Your cluster is ready.");
+  const ok = await followSetup(() => api("/api/setup/run", { method: "POST", body, raw: true }), "setup");
   if (ok) $("setup-start").textContent = "Set up again";
 }
 
@@ -1157,6 +1370,13 @@ function toggleSettingsFields() {
 }
 
 async function saveSettings() {
+  // An empty field keeps the port. Anything else must be a whole number. The runner checks its range.
+  const typed = $("set-agent-port").value.trim();
+  const port = typed === "" ? state.settings.agent_port : Number(typed);
+  if (!Number.isInteger(port)) {
+    $("settings-status").textContent = "The port for your agent must be a whole number.";
+    return;
+  }
   try {
     applyState(await api("/api/settings", {
       method: "POST",
@@ -1169,15 +1389,31 @@ async function saveSettings() {
         tutor_provider: $("set-provider").value,
         tutor_model: $("set-model").value,
         tutor_base_url: $("set-base-url").value,
-        agent_port: Number($("set-agent-port").value) || state.settings.agent_port,
+        agent_port: port,
       },
     }));
-    $("settings-dialog").close();
-    // The lesson text names the model service and the agent's port, so show it again.
-    if (state.view === "chapter") await loadStep(state.step.id);
   } catch (err) {
     $("settings-status").textContent = err.message;
+    return;
   }
+  $("settings-dialog").close();
+  // The lesson text names the model service and the agent's port, so show it again.
+  if (state.view === "chapter" && state.step) await goToStep(state.step.id);
+}
+
+async function forgetGeminiKey() {
+  try {
+    applyState(await api("/api/settings", { method: "POST", body: { forget_gemini_key: true } }));
+  } catch (err) {
+    $("settings-status").textContent = err.message;
+    return;
+  }
+  // A key in .env or in the shell is not the tutorial's to remove, and stays in use.
+  $("set-gemini-status").textContent = state.model.has_gemini_key
+    ? "The saved key is removed. A key from .env or your shell is still in use."
+    : "No key saved yet.";
+  $("set-forget-key").hidden = true;
+  $("settings-status").textContent = state.model.missing;
 }
 
 // Keeping the panels across a reload ----------------------------------------------
@@ -1302,7 +1538,9 @@ const WHERE_TO_FIX = "Click the cluster's name at the top of the page";
 // Asks the runner. With `quiet` the caller writes its own note to the console.
 async function refreshHealth({ fresh = false, quiet = false } = {}) {
   if (!state.cluster || !state.cluster.mode) {
+    // No cluster, so nothing is known about one, and nothing was said about one.
     state.health = null;
+    state.troubleSaid = false;
     renderHealth();
     return null;
   }
@@ -1314,6 +1552,8 @@ async function refreshHealth({ fresh = false, quiet = false } = {}) {
   }
   state.health = health;
   renderHealth();
+  // No look was taken: a cluster is being created or deleted. That says nothing about how it is.
+  if (!health.checked) return health;
   // Said once, where the learner is looking, when a problem appears and when it is gone.
   // A pod that was just restarted and is still starting is neither.
   if (!health.ok && !state.troubleSaid) {
@@ -1331,7 +1571,7 @@ async function refreshHealth({ fresh = false, quiet = false } = {}) {
 // After something failed that goes through the cluster: says so when the cluster is the likely cause.
 async function noteClusterTrouble() {
   const health = await refreshHealth({ fresh: true, quiet: true });
-  if (!health || health.ok) return;
+  if (!health || !health.checked || health.ok) return;
   consoleWrite(
     `That may have failed because the cluster has a problem, not because of your work: ${health.problems[0].what} `
     + `${WHERE_TO_FIX} to ${health.fixable ? "fix it" : "see what to do"}.\n`,
@@ -1391,6 +1631,7 @@ function renderHealth() {
 }
 
 async function fixCluster() {
+  if (state.fixing || !state.health) return;
   const fixes = state.health.problems.filter((problem) => problem.fix);
   const endsActors = fixes.some((problem) => problem.ends_actors);
   const confirmed = await ask({
@@ -1409,19 +1650,28 @@ async function fixCluster() {
     for (const line of done) consoleWrite(`Cluster: ${line}\n`, "note");
     state.healthNote = "Waiting for the cluster to be ready again...";
     renderHealth();
-    // A restarted pod has a minute and a half to become ready before it counts as a problem
-    // again, and a cluster whose container was started needs about as long to answer.
+    // What was restarted counts as starting until it is ready, and as a problem again when
+    // it keeps crashing or takes too long. The first half minute belongs to what it replaces,
+    // which may still be listed. Five minutes are enough for a cluster whose container was started.
     const started = Date.now();
     let outcome = "The restart did not help. See what the cluster reports above.";
-    while (Date.now() - started < 4 * 60 * 1000) {
+    while (Date.now() - started < 5 * 60 * 1000) {
       await sleep(3000);
       const health = await refreshHealth({ fresh: true });
+      if (!state.cluster.mode) {
+        outcome = "The cluster is gone.";
+        break;
+      }
       if (!health) continue;
+      if (!health.checked) {
+        outcome = "The cluster is being set up or deleted. Look again when that is done.";
+        break;
+      }
       if (health.ok && !health.settling.length) {
         outcome = "Fixed. The cluster is working again.";
         break;
       }
-      if (!health.ok && Date.now() - started > 150 * 1000) break;
+      if (!health.ok && Date.now() - started > 30 * 1000) break;
     }
     state.healthNote = outcome;
   } catch (err) {
@@ -1436,18 +1686,14 @@ $("check-button").addEventListener("click", checkWork);
 $("hint-button").addEventListener("click", showHint);
 $("solution-button").addEventListener("click", showSolution);
 $("reset-button").addEventListener("click", resetStep);
-for (const button of document.querySelectorAll(".prev-button")) button.addEventListener("click", () => state.step.previous && loadStep(state.step.previous));
-for (const button of document.querySelectorAll(".next-button")) button.addEventListener("click", () => (state.step.next ? loadStep(state.step.next) : showMap()));
+for (const button of document.querySelectorAll(".prev-button")) button.addEventListener("click", () => state.step.previous && goToStep(state.step.previous));
+for (const button of document.querySelectorAll(".next-button")) button.addEventListener("click", () => (state.step.next ? goToStep(state.step.next) : showMap()));
 $("map-button").addEventListener("click", showMap);
-$("step-select").addEventListener("change", (event) => loadStep(event.target.value));
+$("step-select").addEventListener("change", (event) => goToStep(event.target.value));
 $("cluster-badge").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);
 $("settings-save").addEventListener("click", saveSettings);
-$("set-forget-key").addEventListener("click", async () => {
-  applyState(await api("/api/settings", { method: "POST", body: { forget_gemini_key: true } }));
-  $("set-gemini-status").textContent = "No key saved yet.";
-  $("set-forget-key").hidden = true;
-});
+$("set-forget-key").addEventListener("click", forgetGeminiKey);
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
 $("set-provider").addEventListener("change", toggleSettingsFields);
 for (const radio of document.querySelectorAll("input[name='model-access']")) radio.addEventListener("change", toggleSettingsFields);
@@ -1470,14 +1716,15 @@ for (const radio of document.querySelectorAll("input[name='setup-mode']")) radio
     await showMap();
     if (data.setup.running) openSetup();
     refreshJobs();
-    setInterval(refreshJobs, 2000);
     refreshHealth();
-    setInterval(() => refreshHealth(), 30000);
+    polls.push(setInterval(refreshJobs, 2000), setInterval(() => refreshHealth(), 30000));
     // A laptop that slept is where clusters break. Look as soon as the page is in view again.
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshHealth({ fresh: true });
     });
   } catch (err) {
-    if (session) showSignedOut(`The page could not start: ${err.message}`);
+    // Not a blank page. The key is kept when the page has one: the runner may only be starting.
+    if (!$("signed-out").hidden) return; // already said, with the reason
+    showSignedOut(`The page could not start: ${err.message}. Reload the page to try again.`, { keepKey: true });
   }
 })();

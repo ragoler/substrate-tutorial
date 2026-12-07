@@ -57,7 +57,7 @@ def load() -> dict:
     # A file edited by hand may hold anything. Keep what has the right shape.
     chapters = data.get("chapters")
     data["chapters"] = {
-        chapter_id: {**recorded, "steps": recorded["steps"] if isinstance(recorded.get("steps"), dict) else {}}
+        chapter_id: {**recorded, "steps": _steps(recorded.get("steps"))}
         for chapter_id, recorded in (chapters if isinstance(chapters, dict) else {}).items()
         if isinstance(recorded, dict)
     }
@@ -65,12 +65,24 @@ def load() -> dict:
     return data
 
 
+def _steps(recorded: object) -> dict:
+    """The steps of one chapter as recorded, without the entries that have the wrong shape."""
+    if not isinstance(recorded, dict):
+        return {}
+    steps = {}
+    for step_id, step in recorded.items():
+        if isinstance(step, dict):
+            attempts = step.get("attempts")
+            steps[step_id] = {**step, "passed": step.get("passed") is True, "attempts": attempts if isinstance(attempts, int) else 0}
+    return steps
+
+
 def _save(data: dict) -> None:
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
     if config.PROGRESS_FILE.is_file() and _read() is None:
         # About to replace a file this version could not read: keep it, in case it mattered.
         config.PROGRESS_FILE.replace(config.PROGRESS_FILE.with_name("progress-unreadable.json"))
-    config.PROGRESS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    config.write_atomic(config.PROGRESS_FILE, json.dumps(data, indent=2) + "\n")
 
 
 def _split(key: str) -> tuple[str, str]:
@@ -139,6 +151,6 @@ def migrate(key_of_old_id: Callable[[str], str | None]) -> bool:
             chapter_id, new_id = _split(key)
             data["chapters"].setdefault(chapter_id, {"steps": {}})["steps"][new_id] = recorded
     data["current"] = key_of_old_id(str(old.get("current", ""))) or ""
-    config.PROGRESS_FILE.with_name("progress-v1.json").write_text(json.dumps(old, indent=2) + "\n")
-    config.PROGRESS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    config.write_atomic(config.PROGRESS_FILE.with_name("progress-v1.json"), json.dumps(old, indent=2) + "\n")
+    config.write_atomic(config.PROGRESS_FILE, json.dumps(data, indent=2) + "\n")
     return True

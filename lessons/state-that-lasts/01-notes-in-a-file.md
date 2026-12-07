@@ -4,6 +4,7 @@ part: Files
 summary: Give the agent a place for what it must not forget, and see it outlive the process.
 files: [agent.py]
 check: notes_in_a_file
+needs_cluster: false
 hints:
   - "Paste the block above the line `history = []`. It needs no changes."
   - "In `ask_model()`, the line that starts with `data=` becomes `data=json.dumps({\"contents\": contents, **briefing()}).encode(),`."

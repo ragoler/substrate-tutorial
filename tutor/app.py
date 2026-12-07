@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from . import ai, checks, cluster, config, evidence, health, lessons, modelaccess, progress, workspace
 from .ai import Message, TutorError, prompts
 from .config import Settings
+from .environment import redact
 from .runner import JobManager, parse, port_in_use
 from .setup import SetupRun, gke, kind
 from .setup import Step as SetupStep
@@ -82,7 +83,10 @@ class AskRequest(BaseModel):
 class ExplainRequest(BaseModel):
     step: str
     job: str = ""
-    # For a command the console refused to run, which has no job: the command and the refusal.
+    # When that command started. The runner numbers its commands from 1 again after a restart,
+    # so the number alone can name another command than the one the link was made for.
+    started: float = 0
+    # The command. For one the console refused to run, which has no job, also the refusal.
     command: str = ""
     message: str = ""
 
@@ -122,9 +126,18 @@ def _load_memory() -> dict:
     """What the tutor is told about earlier in the course, kept across restarts."""
     try:
         saved = json.loads((config.STATE_DIR / "tutor-memory.json").read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
     return saved if isinstance(saved, dict) else {}
+
+
+def _turns(saved: object) -> list[Message]:
+    """One step's saved exchange with the tutor, without the entries that have the wrong shape."""
+    turns = []
+    for turn in saved if isinstance(saved, list) else []:
+        if isinstance(turn, dict) and isinstance(turn.get("role"), str) and isinstance(turn.get("text"), str):
+            turns.append(Message(turn["role"], turn["text"]))
+    return turns
 
 
 def create_app(
@@ -174,10 +187,7 @@ def create_app(
     last_results: dict[str, list[dict]] = {
         step: results for step, results in keyed(memory.get("results")).items() if isinstance(results, list)
     }
-    conversations: dict[str, list[Message]] = {
-        step: [Message(turn["role"], turn["text"]) for turn in turns]
-        for step, turns in keyed(memory.get("conversations")).items()
-    }
+    conversations: dict[str, list[Message]] = {step: _turns(turns) for step, turns in keyed(memory.get("conversations")).items()}
 
     def remember() -> None:
         """Saves the check results and the tutor's exchanges, so a restart does not make the tutor forget."""
@@ -207,6 +217,12 @@ def create_app(
         await jobs.stop_all()
 
     app = FastAPI(title="Agent Substrate Tutorial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    @app.exception_handler(workspace.WorkspaceError)
+    async def refused_file(request: Request, err: workspace.WorkspaceError):
+        # A folder or a link where a step's file should be. Opening a step must say so, not fail.
+        return JSONResponse({"detail": str(err)}, status_code=400)
+
     app.state.launch_token = launch_token
     app.state.session = session
     # Set once a page that holds the session has called, so a restart need not open a second tab.
@@ -340,9 +356,12 @@ def create_app(
         settings = Settings.load()
         saved = progress.load()
         access = modelaccess.resolve(settings)
+        # A local setup that stopped partway saved no settings. Its cluster is found by its container.
+        unfinished_local = not settings.cluster and not settings.gke_cluster and await asyncio.to_thread(local_cluster_left_behind)
         return {
             "cluster": {
                 "mode": settings.cluster,
+                "local_left_behind": bool(unfinished_local),
                 "registry": settings.registry,
                 "platform": settings.platform,
                 "gke_project": settings.gke_project,
@@ -397,12 +416,6 @@ def create_app(
     @app.post("/api/settings")
     async def save_settings(body: SettingsRequest):
         settings = Settings.load()
-        if body.forget_gemini_key:
-            config.GEMINI_KEY_FILE.unlink(missing_ok=True)
-        if body.gemini_api_key is not None and body.gemini_api_key.strip():
-            config.save_gemini_api_key(body.gemini_api_key)
-        if body.tutor_api_key is not None and body.tutor_api_key.strip():
-            config.save_tutor_api_key(body.tutor_api_key)
         if body.tutor_provider is not None:
             if body.tutor_provider not in ("gemini", "openai-compatible", "none"):
                 raise HTTPException(400, "unknown tutor provider")
@@ -423,6 +436,13 @@ def create_app(
             settings.agent_port = body.agent_port
         if not settings.tutor_model:
             settings.tutor_model = config.DEFAULT_GEMINI_MODEL
+        # Everything above only looked at the request. A request that was refused has changed nothing.
+        if body.forget_gemini_key:
+            config.GEMINI_KEY_FILE.unlink(missing_ok=True)
+        if body.gemini_api_key is not None and body.gemini_api_key.strip():
+            config.save_gemini_api_key(body.gemini_api_key)
+        if body.tutor_api_key is not None and body.tutor_api_key.strip():
+            config.save_tutor_api_key(body.tutor_api_key)
         settings.save()
         return await state()
 
@@ -546,8 +566,10 @@ def create_app(
         async def events() -> AsyncIterator[dict]:
             yield {"type": "start", "job": job.summary()}
             if command.background:
-                # Show the first lines, such as the port the proxy opened, then return.
-                await job.wait(1.5)
+                # Show the first lines, such as the port the proxy opened, then return. A command that
+                # opens a port is ready when the port is open, which takes a proxy a few seconds on GKE.
+                # The next command the learner sends is usually a request to that port.
+                await _until_ready(job, command.listens)
                 # The page shows what the command prints from here on by asking for it, from the
                 # position in this summary. Nothing runs between these two lines, so they agree.
                 text, _ = job.output_after(0)
@@ -643,12 +665,15 @@ def create_app(
         history = conversations.setdefault(step.key, [])
         # Earlier turns first, then the current state and the request together, so that an old
         # answer is never the last thing the model reads before it replies.
+        # What the learner typed may hold a credential, pasted into a question or a command.
+        request_text, remember_as = redact(request_text), redact(remember_as)
         messages = [*history[-8:], Message("user", f"{context}\n\n{request_text}")]
         try:
             text = await provider.generate(prompts.SYSTEM + "\n" + prompts.reference(taught, settings), _merge(messages))
         except TutorError as err:
-            raise HTTPException(502, str(err)) from None
-        text = prompts.clean_answer(text)
+            # A service may repeat the key it was sent in its error.
+            raise HTTPException(502, redact(str(err))) from None
+        text = redact(prompts.clean_answer(text))
         history.append(Message("user", remember_as))
         history.append(Message("tutor", text))
         remember()
@@ -680,7 +705,9 @@ def create_app(
         """Asks the tutor about one console command and what the console showed for it."""
         if body.job:
             job = jobs.get(body.job)
-            if not job:
+            other_command = bool(body.command.strip()) and body.command.strip() != (job.command.display if job else "")
+            other_run = bool(body.started) and job is not None and abs(job.started - body.started) > 0.01
+            if not job or other_command or other_run:
                 raise HTTPException(404, "The console no longer keeps that command's output. Run it again.")
             command = job.command.display
             outcome = "still running" if job.running else f"exit code {job.exit_code}"
@@ -728,12 +755,21 @@ def create_app(
         return {"checks": [vars(check) for check in found], "ok": all(check.ok for check in found)}
 
     def start_setup(kind_: str, steps: list[SetupStep]) -> StreamingResponse:
-        current = setup["run"]
-        if current and current.running:
-            raise HTTPException(409, "A setup is already running.")
+        refuse_while_setup_runs()
+        # What was learned about the cluster so far is about a cluster that is being replaced or deleted.
+        forget_cluster()
         setup["run"] = run = SetupRun(kind_, steps)
         run.start()
         return _ndjson(run.stream())
+
+    def refuse_while_setup_runs() -> None:
+        current = setup["run"]
+        if current and current.running:
+            raise HTTPException(409, "A setup is already running.")
+
+    def forget_cluster() -> None:
+        health.forget()
+        cluster.forget_pushed_images()
 
     @app.post("/api/setup/run")
     async def setup_run(body: SetupRequest):
@@ -761,7 +797,10 @@ def create_app(
     async def setup_teardown():
         """Deletes the cluster the tutorial created, then forgets it."""
         settings = Settings.load()
-        if settings.cluster == "kind":
+        if settings.cluster == "kind" or (
+            not settings.cluster and not settings.gke_cluster and await asyncio.to_thread(local_cluster_left_behind)
+        ):
+            # Also covers a local setup that stopped partway and left its cluster behind.
             steps = kind.teardown_steps()
         elif settings.cluster == "gke" or (not settings.cluster and settings.gke_cluster):
             # Also covers a GKE setup that stopped partway and left resources behind.
@@ -777,13 +816,43 @@ def create_app(
             current.gke_project = current.gke_location = current.gke_cluster = ""
             current.save()
             config.KUBECONFIG.unlink(missing_ok=True)
+            forget_cluster()
             return "The tutorial no longer points at a cluster. Your files and progress are kept."
 
         steps.append(SetupStep("Forget the cluster", action=forget))
+        # Refuse before anything is stopped: a teardown that cannot start must not end the learner's programs.
+        refuse_while_setup_runs()
         await jobs.stop_all()
         return start_setup("teardown", steps)
 
     return app
+
+
+# How long a background command gets to print its first lines, and at most to open its port.
+FIRST_LINES_SECONDS = 1.5
+READY_SECONDS = 12.0
+
+
+async def _until_ready(job, port: int) -> None:
+    """Waits until a background command has opened its port, or ended, or has had its time."""
+    waited = 0.0
+    while job.running and waited < (READY_SECONDS if port else FIRST_LINES_SECONDS):
+        if port and await asyncio.to_thread(port_in_use, port):
+            # Open. A moment more, for the line that says so.
+            await job.wait(0.2)
+            return
+        await job.wait(0.1)
+        waited += 0.1
+
+
+def local_cluster_left_behind() -> bool:
+    """Whether the tutorial's own local cluster exists on this machine.
+
+    Told by the cluster's container, which carries the tutorial's name. The
+    registry's container alone does not count: other local clusters use one of
+    the same name.
+    """
+    return health.KIND_NODE_CONTAINER in kind.left_behind()
 
 
 def page_version() -> str:

@@ -35,6 +35,10 @@ _SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 
 # The last Vertex access token handed out, kept so it can be redacted from output.
 _last_token = ""
+# The ones before it. A token stays valid for about an hour after a newer one is issued, and a
+# program started earlier, such as the learner's agent, may still hold and print it.
+_earlier_tokens: list[str] = []
+_EARLIER_TOKENS_KEPT = 6
 _credentials = None
 
 
@@ -52,7 +56,12 @@ class ModelAccess:
     def host(self) -> str:
         if self.mode == API_KEY:
             return config.GEMINI_API_HOST
-        return "aiplatform.googleapis.com" if self.location == "global" else f"{self.location}-aiplatform.googleapis.com"
+        if self.location == "global":
+            return "aiplatform.googleapis.com"
+        if self.location in ("us", "eu"):
+            # The two multi-regions have host names of another shape than single regions.
+            return f"aiplatform.{self.location}.rep.googleapis.com"
+        return f"{self.location}-aiplatform.googleapis.com"
 
     @property
     def header(self) -> str:
@@ -114,17 +123,26 @@ def vertex_token() -> str:
     import google.auth.exceptions
     import google.auth.transport.requests
 
+    # Several threads call this at once: the renewal, a console command, a check. Each works on
+    # its own reference, so one that fails and clears the shared one cannot break another.
+    credentials = _credentials
     try:
-        if _credentials is None:
-            _credentials, _ = google.auth.default(scopes=_SCOPES)
-        _credentials.refresh(google.auth.transport.requests.Request())
+        if credentials is None:
+            credentials, _ = google.auth.default(scopes=_SCOPES)
+        credentials.refresh(google.auth.transport.requests.Request())
     except google.auth.exceptions.GoogleAuthError as err:
         _credentials = None
         raise ModelAccessError(
             f"Could not get Google Cloud credentials: {err}\nRun: gcloud auth application-default login"
         ) from err
-    _last_token = _credentials.token
-    return _last_token
+    _credentials = credentials
+    token = credentials.token
+    if token != _last_token:
+        if _last_token and _last_token not in _earlier_tokens:
+            _earlier_tokens.append(_last_token)
+            del _earlier_tokens[:-_EARLIER_TOKENS_KEPT]
+        _last_token = token
+    return token
 
 
 def credential(access: ModelAccess) -> str:
@@ -185,11 +203,28 @@ def renew_secret(settings: Settings) -> str:
 def secrets_to_redact() -> list[str]:
     """Every form of the credential that must not reach the page or the tutor model."""
     found = []
-    for secret in (config.gemini_api_key(), _last_token, _read(config.VERTEX_TOKEN_FILE), config.tutor_api_key()):
+    candidates = [
+        config.gemini_api_key(),
+        _last_token,
+        *_earlier_tokens,
+        _read(config.VERTEX_TOKEN_FILE),
+        config.tutor_api_key(),
+        # A saved key hides the one in the environment from the two functions above, and the
+        # learner's own programs can still print it.
+        *(os.environ.get(name, "").strip() for name in environment_credentials()),
+    ]
+    for secret in candidates:
         if len(secret) >= 8 and secret not in found:
             found.append(secret)
             found.append(base64.b64encode(secret.encode()).decode())
     return found
+
+
+def environment_credentials() -> tuple[str, ...]:
+    """The environment variables that can carry a model credential."""
+    from .environment import _CREDENTIAL_VARIABLES  # environment imports this module inside its functions
+
+    return _CREDENTIAL_VARIABLES
 
 
 def _read(path) -> str:

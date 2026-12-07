@@ -58,8 +58,7 @@ The decisions about how the course grows are in [section 8](#8-decisions).
 
 ### How it is verified
 
-- **Unit tests**, 152 of them, need no cluster. CI runs them on Python 3.11
-  and 3.13.
+- **Unit tests** need no cluster. CI runs them on Python 3.11 and 3.13.
 - **A walk**, `tests/e2e/walk.py`, does every chapter the way a learner
   would, through the page's own API, on a real cluster with the real model.
   It is run by hand.
@@ -97,10 +96,10 @@ complete. A gap that is missing from them is a finding.
   course, listed under
   [Added outside the numbered work](#added-outside-the-numbered-work).
 
-The code was reviewed independently three times: after the first chapter,
-after the split and the course map, and after the three new chapters. The
-findings were fixed each time. The fixes of December have not been reviewed
-independently yet.
+The code was reviewed independently four times: after the first chapter,
+after the split and the course map, after the three new chapters, and as a
+whole on 2026-12-06. The findings were fixed each time. The fixes for the
+last review have not been reviewed themselves.
 
 ## Progress
 
@@ -143,18 +142,35 @@ November and early December 2026. None is an item in
   tutor wrongly told a learner to change it.
 - **A rule for both kinds of cluster** in [AGENTS.md](AGENTS.md): every
   change must work on a local cluster and on GKE.
+- **Fixes from an independent code review** on 2026-12-06, which filed 27
+  issues. The most serious: a GKE teardown deleted an image repository that
+  every cluster in a region shared; a failed setup of a brought cluster
+  could leave the tutorial free to restart pods on it; a local setup could
+  install onto a GKE cluster; the console's curl rule could be bypassed;
+  and credentials could reach the tutor and the learner's programs. Each
+  GKE cluster now has a repository of its own.
 
 ### Known gaps
 
-- **The three newest chapters have not been walked on GKE.** A walk needs
-  the lessons' fixed ports to be free, which they are not while another
-  copy of the tutorial has proxies open on the same machine.
+- **The three newest chapters have not been walked on GKE by this
+  project.** The code review of 2026-12-06 reports that it walked all five
+  there. A walk needs the lessons' fixed ports to be free, which they are
+  not while another copy of the tutorial has proxies open on the same
+  machine.
+- **Nothing was walked on a cluster after the review's fixes**, and the
+  changed setup code has not created or deleted a real cluster yet.
 - **The lessons use fixed ports on the learner's machine**: 8000 to 8009
   for actor proxies, 8090 for the front door, and 8100 and up for the front
   door's actors. Settings can change only the agent's own port. A learner
   whose machine already uses one of the others is stuck.
 - **The walks were last run before the additions above.** Unit tests cover
-  the additions, and they were tried by hand in a browser.
+  the additions, and they were tried by hand in a browser. The walk script
+  was changed by the review's fixes and has not been run since.
+- **One command in the lessons can print the wrong image.** `docker inspect
+  --format '{{index .RepoDigests 0}}'` prints the first registry Docker
+  knows the image under. On a machine that pushed the same image to a local
+  registry and to GKE, that can be the other registry. The check then names
+  the right image. The command was left as it is.
 - **Fix for a stopped local cluster or registry** is covered only by unit
   tests with a stand-in for Docker.
 - **A learner who followed the tutor's wrong advice** has a version 4

@@ -31,14 +31,20 @@ if ! "${PYTHON}" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   exit 1
 fi
 
+# A virtual environment whose creation stopped halfway has python and no pip. Start it over.
+if [ -e .venv ] && ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
+  echo "The virtual environment in .venv is incomplete. Creating it again ..."
+  rm -rf .venv
+fi
 if [ ! -x .venv/bin/python ]; then
   echo "Creating a virtual environment in .venv ..."
   "${PYTHON}" -m venv .venv
 fi
 
-# Reinstall only when requirements.txt changed since the last install.
+# Reinstall only when requirements.txt changed since the last install. Python computes the
+# checksum: shasum and sha256sum are each missing on some systems.
 stamp=.venv/requirements.sha
-want="$(shasum -a 256 requirements.txt | cut -d' ' -f1)"
+want="$("${PYTHON}" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' requirements.txt)"
 if [ ! -f "${stamp}" ] || [ "$(cat "${stamp}")" != "${want}" ]; then
   echo "Installing packages ..."
   .venv/bin/python -m pip install --quiet --upgrade pip

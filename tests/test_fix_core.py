@@ -78,6 +78,33 @@ def test_kubectl_commands_the_console_reads_right():
     assert runner.parse("kubectl ate get actors -a tutorial").listens == 0
 
 
+@pytest.mark.parametrize(
+    "command, port",
+    [
+        # The first lesson that opens a proxy names no port. kubectl ate then opens 8000.
+        ("kubectl ate proxy actor alice -a tutorial", 8000),
+        ("kubectl ate proxy actor alice", 8000),
+        ("kubectl ate proxy actor alice --atespace tutorial --address 127.0.0.1", 8000),
+        # One number is the port on both sides. The atespace's name is not a port.
+        ("kubectl ate proxy actor alice 8080 -a tutorial", 8080),
+        ("kubectl ate proxy actor alice -a tutorial 8001:80", 8001),
+        ("kubectl ate proxy actor alice 8001:80 8002:9090 -a tutorial", 8001),
+        # A port kubectl ate will refuse is not waited for, and asking about it must not fail.
+        ("kubectl ate proxy actor alice 99999:80 -a tutorial", 0),
+        ("kubectl ate proxy actor alice 0:80 -a tutorial", 0),
+        ("kubectl ate proxy actor alice web:80 -a tutorial", 0),
+    ],
+)
+def test_the_port_a_proxy_opens_is_read_as_kubectl_ate_reads_it(command, port):
+    assert runner.parse(command).listens == port
+
+
+def test_asking_about_a_number_that_is_no_port_is_not_an_error():
+    assert runner.port_in_use(99999) is False
+    assert runner.port_in_use(0) is False
+    assert runner.port_in_use(-1) is False
+
+
 def test_curl_reads_an_empty_value_as_a_value():
     # What follows an empty value is checked like any other argument, and a real one still works.
     assert runner.parse("curl --data= localhost:8000/chat").argv[-2:] == ["--data=", "localhost:8000/chat"]
@@ -203,8 +230,51 @@ def test_the_record_of_running_programs_follows_them(client):
     assert json.loads(record.read_text()) == {"owner": os.getpid(), "jobs": []}
 
 
+def test_saved_check_results_of_the_wrong_shape_are_dropped_not_fatal(monkeypatch):
+    """A tutor memory that was edited or cut short: the tutorial starts, and the tutor can still be asked."""
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    good = {"label": "agent.py exists", "ok": True, "detail": ""}
+    (config.STATE_DIR / "tutor-memory.json").write_text(
+        json.dumps({"results": {WRITE: [None, 7, {"label": "no verdict"}, {"label": 3, "ok": True}, good, {**good, "detail": None}]}})
+    )
+    seen = []
+
+    class Tutor:
+        async def generate(self, system, messages):
+            seen.append(messages[-1].text)
+            return "Fine."
+
+    monkeypatch.setattr(ai, "provider_for", lambda settings: Tutor())
+    app = create_app(TOKEN, {HOST})
+    with TestClient(app, base_url=f"http://{HOST}") as test_client:
+        test_client.headers[SESSION_HEADER] = test_client.post("/api/session", json={"token": TOKEN}).json()["session"]
+        assert test_client.get(f"/api/steps/{WRITE}").json()["results"] == [good, good]
+        assert test_client.post("/api/tutor/feedback", json={"step": WRITE}).status_code == 200
+    assert seen[0].count("PASS: agent.py exists") == 2
+
+
 def test_a_folder_where_a_steps_file_should_be_is_a_refusal_not_a_failure(client):
     (config.WORKSPACE_DIR / "agent.py").mkdir(parents=True)
     opened = client.get(f"/api/steps/{WRITE}")
     assert opened.status_code == 400 and "folder" in opened.json()["detail"]
     assert client.get("/api/files/agent.py").status_code == 404
+
+
+def test_the_walk_asks_whether_a_proxy_is_there_without_connecting_to_it():
+    """An actor's proxy contacts its actor as soon as a connection arrives, which wakes a suspended actor."""
+    import importlib.util
+    import socket
+
+    spec = importlib.util.spec_from_file_location("walk", config.REPO_ROOT / "tests" / "e2e" / "walk.py")
+    walk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(walk)
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(0.3)
+    port = server.getsockname()[1]
+    try:
+        assert walk.listening(port) is True
+        with pytest.raises(TimeoutError):
+            server.accept()  # nothing connected
+    finally:
+        server.close()
+    assert walk.listening(port) is False

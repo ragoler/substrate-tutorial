@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import errno
 import itertools
 import json
 import os
@@ -172,15 +173,35 @@ def _kubectl(display: str, argv: list[str]) -> Command:
     return Command(display, argv, background, listens=_proxy_port(words))
 
 
+# What `kubectl ate proxy actor` opens on this machine when the command names no port.
+_PROXY_DEFAULT_PORT = 8000
+# The flags of that command that take a value. Their values are not ports.
+_PROXY_VALUE_FLAGS = ("-a", "--atespace", "--address")
+
+
 def _proxy_port(words: list[str]) -> int:
-    """The port on this machine that `kubectl ate proxy actor NAME LOCAL:REMOTE` opens. 0 when it cannot be told."""
+    """The port on this machine that `kubectl ate proxy actor` opens. 0 when it is not that command, or cannot be told.
+
+    The command reads its ports as kubectl ate does: none means 8000, one
+    number means that port, and LOCAL:REMOTE means LOCAL. With several, the
+    first counts.
+    """
     if words[:3] != ["ate", "proxy", "actor"]:
         return 0
+    plain, skip = [], False
     for word in words[3:]:
-        local, colon, _ = word.partition(":")
-        if colon and local.isdigit():
-            return int(local)
-    return 0
+        if skip:
+            skip = False
+        elif word in _PROXY_VALUE_FLAGS:
+            skip = True
+        elif not word.startswith("-"):
+            plain.append(word)
+    ports = plain[1:]  # after the actor's name
+    if not ports:
+        return _PROXY_DEFAULT_PORT
+    local = ports[0].partition(":")[0]
+    # A port kubectl ate will refuse is not waited for.
+    return int(local) if local.isdigit() and 1 <= int(local) <= 65535 else 0
 
 
 def _docker(display: str, argv: list[str]) -> Command:
@@ -261,12 +282,16 @@ def _python(display: str, argv: list[str]) -> Command:
 
 def port_in_use(port: int) -> bool:
     """Whether another program on this machine already listens on the port."""
+    if not 1 <= port <= 65535:
+        return False  # not a port at all, so nothing listens on it
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind(("127.0.0.1", port))
-        except OSError:
-            return True
+        except OSError as err:
+            # Only "address in use" means a listener. A port this user may not open, such as
+            # one below 1024, fails too, and says nothing about who listens there.
+            return err.errno == errno.EADDRINUSE
     return False
 
 

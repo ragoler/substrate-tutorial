@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import os
+import threading
 from dataclasses import dataclass
 
 from . import config
@@ -40,6 +41,12 @@ _last_token = ""
 _earlier_tokens: list[str] = []
 _EARLIER_TOKENS_KEPT = 6
 _credentials = None
+# One refresh at a time. The renewal, a console command, and a check all ask for a token, each
+# on a thread of its own, and a credentials object must not be refreshed by two of them at once.
+_refreshing = threading.Lock()
+# Guards the tokens kept for redaction. Held for a moment only, never while the network is
+# asked, because every piece of command output is checked against these tokens.
+_tokens = threading.Lock()
 
 
 class ModelAccessError(RuntimeError):
@@ -123,25 +130,26 @@ def vertex_token() -> str:
     import google.auth.exceptions
     import google.auth.transport.requests
 
-    # Several threads call this at once: the renewal, a console command, a check. Each works on
-    # its own reference, so one that fails and clears the shared one cannot break another.
-    credentials = _credentials
-    try:
-        if credentials is None:
-            credentials, _ = google.auth.default(scopes=_SCOPES)
-        credentials.refresh(google.auth.transport.requests.Request())
-    except google.auth.exceptions.GoogleAuthError as err:
-        _credentials = None
-        raise ModelAccessError(
-            f"Could not get Google Cloud credentials: {err}\nRun: gcloud auth application-default login"
-        ) from err
-    _credentials = credentials
-    token = credentials.token
-    if token != _last_token:
-        if _last_token and _last_token not in _earlier_tokens:
-            _earlier_tokens.append(_last_token)
-            del _earlier_tokens[:-_EARLIER_TOKENS_KEPT]
-        _last_token = token
+    with _refreshing:
+        credentials = _credentials
+        try:
+            if credentials is None:
+                credentials, _ = google.auth.default(scopes=_SCOPES)
+            credentials.refresh(google.auth.transport.requests.Request())
+        except google.auth.exceptions.GoogleAuthError as err:
+            # Start over next time. The caller after this one gets credentials of its own.
+            _credentials = None
+            raise ModelAccessError(
+                f"Could not get Google Cloud credentials: {err}\nRun: gcloud auth application-default login"
+            ) from err
+        _credentials = credentials
+        token = credentials.token
+        with _tokens:
+            if token != _last_token:
+                if _last_token and _last_token not in _earlier_tokens:
+                    _earlier_tokens.append(_last_token)
+                    del _earlier_tokens[:-_EARLIER_TOKENS_KEPT]
+                _last_token = token
     return token
 
 
@@ -203,10 +211,11 @@ def renew_secret(settings: Settings) -> str:
 def secrets_to_redact() -> list[str]:
     """Every form of the credential that must not reach the page or the tutor model."""
     found = []
+    with _tokens:
+        tokens = [_last_token, *_earlier_tokens]
     candidates = [
         config.gemini_api_key(),
-        _last_token,
-        *_earlier_tokens,
+        *tokens,
         _read(config.VERTEX_TOKEN_FILE),
         config.tutor_api_key(),
         # A saved key hides the one in the environment from the two functions above, and the

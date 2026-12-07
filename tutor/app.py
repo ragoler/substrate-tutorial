@@ -131,6 +131,16 @@ def _load_memory() -> dict:
     return saved if isinstance(saved, dict) else {}
 
 
+def _results(saved: object) -> list[dict]:
+    """One step's saved check results, without the entries that have the wrong shape."""
+    results = []
+    for result in saved if isinstance(saved, list) else []:
+        if isinstance(result, dict) and isinstance(result.get("label"), str) and isinstance(result.get("ok"), bool):
+            detail = result.get("detail")
+            results.append({"label": result["label"], "ok": result["ok"], "detail": detail if isinstance(detail, str) else ""})
+    return results
+
+
 def _turns(saved: object) -> list[Message]:
     """One step's saved exchange with the tutor, without the entries that have the wrong shape."""
     turns = []
@@ -184,9 +194,7 @@ def create_app(
         return found
 
     # Both are kept per step, under the step's key.
-    last_results: dict[str, list[dict]] = {
-        step: results for step, results in keyed(memory.get("results")).items() if isinstance(results, list)
-    }
+    last_results: dict[str, list[dict]] = {step: _results(results) for step, results in keyed(memory.get("results")).items()}
     conversations: dict[str, list[Message]] = {step: _turns(turns) for step, turns in keyed(memory.get("conversations")).items()}
 
     def remember() -> None:

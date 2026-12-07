@@ -314,7 +314,8 @@ def _record_disks(project: str, cluster: str, location: str = DEFAULT_LOCATION) 
     disks = sorted(set(_recorded_disks()) | set(found))
     if disks:
         config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _disks_file().write_text(json.dumps(disks, indent=2) + "\n")
+        # In one step: this list is the only record of disks that cost money until they are deleted.
+        config.write_atomic(_disks_file(), json.dumps(disks, indent=2) + "\n")
     return f"Noted {len(found)} disk(s) to delete once the cluster is gone." if found else "The cluster's volumes use no disks."
 
 
@@ -356,8 +357,7 @@ def _delete_disks(project: str) -> str:
             lines.append(f"{name}: deleted")
     remaining = failed + others
     if remaining:
-        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _disks_file().write_text(json.dumps(remaining, indent=2) + "\n")
+        config.write_atomic(_disks_file(), json.dumps(remaining, indent=2) + "\n")
     else:
         _disks_file().unlink(missing_ok=True)
     if failed:

@@ -38,7 +38,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import sys
 import time
 from pathlib import Path
@@ -48,7 +47,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tutor import cluster, config, lessons, modelaccess  # noqa: E402
+from tutor import cluster, config, lessons, modelaccess, runner  # noqa: E402
 
 FAKE_KEY = "fake-key-for-the-walk"
 REAL_MODEL_CHECK = "carol's latest reply comes from the real model"
@@ -58,11 +57,13 @@ _PROXY_COMMAND = re.compile(r"^kubectl ate proxy actor (\S+)(?: (\d+):\d+)?(?: |
 
 
 def listening(port: int) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-            return True
-    except OSError:
-        return False
+    """Whether something listens on the port. Asked without connecting.
+
+    An actor's proxy contacts its actor as soon as a connection arrives, and
+    that wakes a suspended actor. A walk that only wanted to know whether a
+    proxy is there would then fill the worker with actors nobody is using.
+    """
+    return runner.port_in_use(port)
 
 
 class Walk:

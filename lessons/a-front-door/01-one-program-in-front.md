@@ -42,7 +42,8 @@ kubectl ate suspend actor grace -a {{ATESPACE}}
 `frontdoor.py` is open in the editor. Most of it is written:
 
 - `ate(...)` runs one `kubectl ate` command in your atespace. It returns
-  whether the command worked, and what it printed.
+  whether the command worked, and what it printed. The comment above it
+  lists the commands this chapter uses, each written as a call to `ate`.
 - `users` is what the door remembers about each user.
 - Below the line marked "The plumbing" are the web server, and the code that
   opens a proxy to an actor and passes a message through it.

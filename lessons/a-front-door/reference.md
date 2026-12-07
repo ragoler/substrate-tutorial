@@ -7,6 +7,7 @@ Concepts
 
 The program
 - ate(*args) runs kubectl ate ARGS -a ATESPACE and returns (worked, text): the output when it worked, the error when it did not.
+- A comment above ate() in frontdoor.py lists every kubectl ate command the chapter uses, written as a call to ate(). Point the learner there when they do not remember what a command looks like. A file made before that comment existed does not have it.
 - users maps a user's name to {"actor", "awake", "last_used", "port", "proxy", "ready", "setup"}. The learner's functions use the first five.
 - The learner writes four functions: ensure_actor(actor), suspend_idle(), close(), forget(user). Everything below the line "The plumbing" is given: adopt(), open_proxy(), reach(), chat(), watch(), and the web server.
 - ensure_actor: get actor, and return True when it exists; otherwise create actor --template TEMPLATE --tag TAG, and return False when that failed; create egress-policy -f POLICY_FILE, and when that failed delete the actor again and return False; sleep POLICY_SECONDS; return True.

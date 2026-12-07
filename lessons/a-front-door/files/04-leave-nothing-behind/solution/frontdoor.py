@@ -59,6 +59,19 @@ lock = threading.Lock()
 ports = itertools.count(FIRST_ACTOR_PORT)
 
 
+# The kubectl ate commands from the earlier chapters, written as calls to ate().
+# Each word of a command is one string. ate() adds "-a" and the atespace itself.
+#
+#   ate("get", "actor", NAME)                       does not work when there is no such actor
+#   ate("create", "actor", NAME,
+#       "--template", TEMPLATE, "--tag", TAG)       a new actor that starts from the tag's snapshot
+#   ate("create", "egress-policy", NAME,
+#       "-f", POLICY_FILE)                          lets the actor reach what the file allows
+#   ate("suspend", "actor", NAME)                   returns at once; the snapshot is saved a moment later
+#   ate("suspend", "actor", NAME, "--mode=sync")    returns when the snapshot is in storage
+#   ate("delete", "actor", NAME)                    deletes the actor, and its egress policy with it
+#
+# Every call returns two values: whether the command worked, and what it printed.
 def ate(*args):
     """Runs one `kubectl ate` command in the course's atespace.
 

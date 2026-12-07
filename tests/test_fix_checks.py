@@ -400,3 +400,36 @@ def test_the_walk_knows_which_port_a_proxy_command_opens():
     assert found == walk.PROXY_PORTS
     assert not walk._PROXY_COMMAND.match("kubectl ate get actor alice -a tutorial")
     assert walk.listening(1) is False
+
+
+def test_the_door_reminds_the_learner_of_every_command_its_functions_need():
+    """The starter file lists the kubectl ate commands as calls, and the list covers what the finished door runs."""
+    import ast
+
+    course = lessons.load_course()
+    values = config.lesson_variables(config.Settings())
+    chapter, first = course.step("a-front-door/01-one-program-in-front")
+    _, last = course.step("a-front-door/04-leave-nothing-behind")
+    start = lessons.learner_file(chapter, first.index, "frontdoor.py", "start", values)
+    finished = lessons.learner_file(chapter, last.index, "frontdoor.py", "solution", values)
+    reminder = start[start.index("# The kubectl ate commands") : start.index("def ate(*args):")]
+    one_line = " ".join(reminder.replace("#", " ").split())
+    # Every call the learner's four functions make, by its literal words: the verb, the noun, and the flags.
+    learner_functions = {"ensure_actor", "suspend_idle", "close", "forget"}
+    seen = set()
+    for function in ast.walk(ast.parse(finished)):
+        if isinstance(function, ast.FunctionDef) and function.name in learner_functions:
+            for call in ast.walk(function):
+                if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "ate":
+                    words = [arg.value for arg in call.args if isinstance(arg, ast.Constant)]
+                    seen.add(tuple(words))
+                    assert f'ate("{words[0]}", "{words[1]}", NAME' in one_line, f"the reminder lacks {words[:2]}"
+                    for flag in words[2:]:
+                        assert f'"{flag}"' in one_line, f"the reminder lacks {flag}"
+    assert len(seen) == 6, seen
+    # The same reminder is in every version of the file, so a learner who looks at a solution finds it too.
+    for step in (s for s in chapter.steps if "frontdoor.py" in s.files):
+        for kind in ("start", "solution"):
+            text = lessons.learner_file(chapter, step.index, "frontdoor.py", kind, values)
+            if text is not None:
+                assert reminder in text

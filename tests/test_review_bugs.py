@@ -616,42 +616,61 @@ def test_p1_14b_setup_save_does_not_clobber_concurrent_settings_update(monkeypat
 
 
 def test_p1_14c_vertex_token_concurrent_refresh_error_does_not_raise_attribute_error(monkeypatch):
-    """Issue P1-14c: Concurrent vertex_token() refresh failure sets _credentials=None, crashing sibling thread."""
+    """Issue P1-14c: many callers at once, one of whose refreshes fails.
+
+    No caller may see anything but a token or a ModelAccessError, no two
+    refreshes may run at the same time, and every token that was handed out
+    must be redacted afterwards.
+    """
+    import google.auth
     import google.auth.exceptions
 
-    barrier = threading.Barrier(2)
-    calls = {"n": 0}
-    lock = threading.Lock()
+    counting = threading.Lock()
+    seen = {"calls": 0, "inside": 0, "most_inside": 0}
 
-    class RacyCreds:
-        token = "fake-vertex-token-ok-123456"
+    class Creds:
+        token = ""
 
         def refresh(self, _req):
-            with lock:
-                calls["n"] += 1
-                idx = calls["n"]
-            barrier.wait(timeout=5)
-            if idx == 1:
-                raise google.auth.exceptions.RefreshError("transient")
-            time.sleep(0.05)
+            with counting:
+                seen["calls"] += 1
+                call = seen["calls"]
+                seen["inside"] += 1
+                seen["most_inside"] = max(seen["most_inside"], seen["inside"])
+            try:
+                time.sleep(0.02)  # long enough for another thread to arrive
+                if call == 2:
+                    raise google.auth.exceptions.RefreshError("transient")
+                self.token = f"fake-vertex-token-number-{call:04d}"
+            finally:
+                with counting:
+                    seen["inside"] -= 1
 
-    monkeypatch.setattr(modelaccess, "_credentials", RacyCreds())
+    monkeypatch.setattr(google.auth, "default", lambda scopes=None: (Creds(), "my-project-123"))
+    monkeypatch.setattr(modelaccess, "_credentials", None)
+    tokens: list[str] = []
+    refused: list[Exception] = []
     errors: list[Exception] = []
 
     def worker():
         try:
-            modelaccess.vertex_token()
-        except modelaccess.ModelAccessError:
-            pass
+            tokens.append(modelaccess.vertex_token())
+        except modelaccess.ModelAccessError as exc:
+            refused.append(exc)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
-    threads = [threading.Thread(target=worker), threading.Thread(target=worker)]
+    threads = [threading.Thread(target=worker) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join(timeout=5)
+        t.join(timeout=10)
     assert not errors, f"Unexpected non-ModelAccessError: {errors}"
+    assert len(refused) == 1 and len(tokens) == 7
+    assert seen["most_inside"] == 1, "two refreshes ran at the same time"
+    # The failed refresh did not stop the callers after it, and the newest tokens are all redacted.
+    for token in sorted(set(tokens))[-modelaccess._EARLIER_TOKENS_KEPT :]:
+        assert token not in environment.redact(f"token={token}")
 
 
 def test_p1_15a_start_sh_works_without_shasum_on_linux():

@@ -90,6 +90,9 @@ class Problem:
     action: list[str] = field(default_factory=list)
     # Fix may end actors that are running.
     ends_actors: bool = False
+    # What Fix restarts: "pod", or "container" for a container of a local cluster. The page gives
+    # a cluster whose container was started more time to come back than a single pod.
+    restarts: str = ""
 
 
 @dataclass
@@ -173,8 +176,10 @@ def _failing(pod: dict) -> bool:
     for entry in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or []):
         if entry.get("ready"):
             continue
+        # Told by what the container reports now. How often it restarted says nothing: every
+        # restart of the node adds one, to every pod on it.
         waiting = (entry.get("state") or {}).get("waiting") or {}
-        if waiting.get("reason") in _FAILING or (entry.get("restartCount") or 0) > 0:
+        if waiting.get("reason") in _FAILING:
             return True
     return False
 
@@ -209,6 +214,17 @@ def judge(mode: str, items: list[dict], now: float, system_listed: bool = True) 
     problems: list[Problem] = []
     settling: list[str] = []
     system_pods: list[str] = []
+    # Nodes that came up a moment ago: a local cluster whose container was started, a laptop that
+    # woke, a node GKE replaced. Every pod on such a node is starting again, and some crash once
+    # or twice until what they need is up. That is the cluster coming back, not a problem.
+    came_up = set()
+    for item in items:
+        if item.get("kind") == "Node":
+            conditions = {c.get("type"): c for c in (item.get("status") or {}).get("conditions") or []}
+            ready = conditions.get("Ready") or {}
+            since = ready.get("lastTransitionTime") or (item.get("metadata") or {}).get("creationTimestamp")
+            if ready.get("status") == "True" and since and _seconds_since(since, now) < STARTING_SECONDS:
+                came_up.add((item.get("metadata") or {}).get("name", ""))
     for item in items:
         metadata = item.get("metadata") or {}
         name = metadata.get("name", "")
@@ -252,8 +268,10 @@ def judge(mode: str, items: list[dict], now: float, system_listed: bool = True) 
             continue
         lasted = _seconds_since(ready.get("lastTransitionTime") or metadata.get("creationTimestamp"), now)
         age = _seconds_since(metadata.get("creationTimestamp"), now)
-        # A pod whose container keeps crashing is a problem at once. Waiting is for one that is still coming up.
-        if not _failing(item) and (lasted < GRACE_SECONDS or age < STARTING_SECONDS):
+        # A pod whose container keeps crashing is a problem at once. Waiting is for one that is still
+        # coming up, and for every pod on a node that itself just came up.
+        on_new_node = (item.get("spec") or {}).get("nodeName") in came_up
+        if on_new_node or (not _failing(item) and (lasted < GRACE_SECONDS or age < STARTING_SECONDS)):
             settling.append(f"pod {name}")
             continue
         why, restart_helps = _why_unready(item)
@@ -264,6 +282,7 @@ def judge(mode: str, items: list[dict], now: float, system_listed: bool = True) 
             is_worker = bool((metadata.get("labels") or {}).get("ate.dev/worker-pool"))
             problem.fix = f"Restart pod {name}. Kubernetes starts a new copy in its place."
             problem.action = ["kubectl", "delete", "pod", name, "-n", namespace, "--wait=false"]
+            problem.restarts = "pod"
             problem.ends_actors = is_worker or name.startswith(_HOLDS_ACTORS)
         elif not restart_helps:
             problem.advice = (
@@ -306,7 +325,13 @@ def _container_problem(name: str, what: str, missing: str = "") -> Problem | Non
             return Problem(
                 missing,
                 f"Docker has no container named {name}.",
-                advice="Set the local cluster up again from this dialog. Setup creates the container, and keeps the cluster.",
+                # Setup does not bring the registry back for a cluster that exists: it creates the
+                # two together. The images that were pushed went with the container in any case.
+                advice=(
+                    "Nothing brings the registry back on its own. Delete the cluster from this dialog and set it up "
+                    "again. Your files and your progress are kept. What you created on the cluster is not, and your "
+                    "images have to be built and pushed again."
+                ),
             )
         return None  # Docker did not answer. That is reported where the cluster is found unreachable.
     if state == "paused":
@@ -315,6 +340,7 @@ def _container_problem(name: str, what: str, missing: str = "") -> Problem | Non
             f"Container {name} on this machine is paused.",
             fix=f"Unpause container {name}.",
             action=["docker", "unpause", name],
+            restarts="container",
         )
     if state in ("exited", "created", "dead"):
         return Problem(
@@ -322,6 +348,7 @@ def _container_problem(name: str, what: str, missing: str = "") -> Problem | Non
             f"Container {name} on this machine is stopped.",
             fix=f"Start container {name}.",
             action=["docker", "start", name],
+            restarts="container",
         )
     return None
 

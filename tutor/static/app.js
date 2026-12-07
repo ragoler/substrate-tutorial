@@ -1652,7 +1652,10 @@ async function fixCluster() {
     renderHealth();
     // What was restarted counts as starting until it is ready, and as a problem again when
     // it keeps crashing or takes too long. The first half minute belongs to what it replaces,
-    // which may still be listed. Five minutes are enough for a cluster whose container was started.
+    // which may still be listed. A cluster whose container was started is another matter: it
+    // does not answer for a minute or more, and then every pod on it starts again. It gets the
+    // whole five minutes, and so does any cluster for as long as it does not answer.
+    const wholeCluster = fixes.some((problem) => problem.restarts === "container");
     const started = Date.now();
     let outcome = "The restart did not help. See what the cluster reports above.";
     while (Date.now() - started < 5 * 60 * 1000) {
@@ -1671,7 +1674,7 @@ async function fixCluster() {
         outcome = "Fixed. The cluster is working again.";
         break;
       }
-      if (!health.ok && Date.now() - started > 30 * 1000) break;
+      if (!health.ok && health.reachable && !wholeCluster && Date.now() - started > 30 * 1000) break;
     }
     state.healthNote = outcome;
   } catch (err) {

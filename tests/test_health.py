@@ -54,6 +54,7 @@ def _pod(name, ready=True, unready_for=0.0, namespace="ate-system", containers=N
             "ownerReferences": [{"kind": owner, "controller": True}] if owner else [],
             **extra.get("metadata", {}),
         },
+        "spec": extra.get("spec", {}),
         "status": {
             "phase": extra.get("phase", "Running"),
             "conditions": extra.get("conditions")
@@ -308,7 +309,7 @@ def test_a_local_cluster_that_does_not_answer_says_why(commands):
     assert [problem.action for problem in found.problems] == [["docker", "unpause", "kind-registry"]]
     commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (1, "Error: No such object: kind-registry")})
     found = health.current(_settings("kind"), fresh=True)
-    assert "is gone" in found.problems[0].what and not found.fixable and "Set the local cluster up again" in found.problems[0].advice
+    assert "is gone" in found.problems[0].what and not found.fixable and "Delete the cluster" in found.problems[0].advice
     # A stopped registry is found while the cluster itself answers.
     commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f {{.State.Status}} kind-registry": (0, "exited")})
     found = health.current(_settings("kind"), fresh=True)
@@ -322,6 +323,65 @@ def test_pods_that_could_not_be_read_are_unknown_not_healthy_and_not_missing(com
     assert found.reachable and not found.ok and not found.fixable
     assert [problem.what for problem in found.problems] == ["The cluster answered, but not when asked for part of what the course needs."]
     assert "ate-system" in found.problems[0].detail and "request timed out" in found.problems[0].detail
+
+
+def test_a_cluster_that_just_came_back_up_is_starting_not_crash_looping():
+    """A local cluster whose container was started, or a laptop that woke: the node is ready again
+    since a moment ago, every pod on it has restarted, and some crash until what they need is up."""
+    node = _node("node-1", ready=True, unready_for=40)  # ready again 40 seconds ago
+    router = "atenet-router-6fb965c785-5kfmf"
+    api = "ate-api-server-87fbcd8df-4hrfb"
+    restarted = _pod(
+        router,
+        ready=False,
+        unready_for=3600,
+        statuses=[{"name": "envoy", "ready": False, "restartCount": 3, "state": {"running": {}}}],
+        spec={"nodeName": "node-1"},
+    )
+    crashing_once = _pod(
+        api,
+        ready=False,
+        unready_for=3600,
+        statuses=[{"name": "api", "ready": False, "restartCount": 4, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}],
+        spec={"nodeName": "node-1"},
+    )
+    items = _replace(_replace(_replace_node(_healthy(), node), router, restarted), api, crashing_once)
+    problems, settling = health.judge("kind", items, NOW)
+    assert problems == [] and settling == [f"pod {api}", f"pod {router}"]
+    # Once the node has been up for a while, the same pods are a problem.
+    items = _replace_node(items, _node("node-1", ready=True, unready_for=health.STARTING_SECONDS + 60))
+    problems, settling = health.judge("kind", items, NOW)
+    assert settling == [] and len(problems) == 2
+    # A pod on another node gets nothing from this one having come up.
+    elsewhere = {**crashing_once, "spec": {"nodeName": "node-2"}}
+    items = _replace(_replace_node(_healthy(), node), api, elsewhere)
+    assert len(health.judge("gke", items, NOW)[0]) == 1
+
+
+def test_restarts_alone_do_not_make_a_pod_a_problem_at_once():
+    """Every restart of the node adds one restart to every pod on it. A young pod that restarted is still starting."""
+    name = "atenet-router-6fb965c785-5kfmf"
+    young = _pod(
+        name,
+        ready=False,
+        unready_for=30,
+        metadata={"creationTimestamp": _ago(30)},
+        statuses=[{"name": "envoy", "ready": False, "restartCount": 2, "state": {"running": {}}}],
+    )
+    assert health.judge("gke", _replace(_healthy(), name, young), NOW) == ([], [f"pod {name}"])
+
+
+def test_fix_says_what_it_restarts_so_the_page_knows_how_long_to_wait(commands):
+    commands({"kubectl get nodes,pods": _listing(_broken_router()), "docker inspect -f": (0, "running")})
+    assert [p["restarts"] for p in health.current(_settings("kind"), fresh=True).as_dict()["problems"]] == ["pod"]
+    commands({"kubectl get": (1, "connection refused"), "docker info": (0, "27.0"), "docker inspect -f": (0, "exited")})
+    assert [p["restarts"] for p in health.current(_settings("kind"), fresh=True).as_dict()["problems"]] == ["container"]
+
+
+def test_a_registry_that_is_gone_is_not_promised_back_by_setup(commands):
+    commands({"kubectl get nodes,pods": _listing(_stamp_now(_healthy())), "docker inspect -f": (1, "Error: No such object: kind-registry")})
+    advice = health.current(_settings("kind"), fresh=True).problems[0].advice
+    assert "Delete the cluster" in advice and "pushed again" in advice and "keeps the cluster" not in advice
 
 
 def test_an_evicted_copy_does_not_stand_in_for_a_part_of_substrate():

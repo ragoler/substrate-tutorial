@@ -255,7 +255,10 @@ Commands that keep running, such as `kubectl ate proxy actor`, become
 background jobs. Each is listed above the console with a stop button. The
 console shows a job's first lines when it starts. A job that opens a port,
 which the agent, the front door, and an actor's proxy do, is shown as started
-once the port is open or after twelve seconds, whichever comes first. A proxy
+once the port is open or after twelve seconds, whichever comes first. For a
+proxy the port is read from the command the way `kubectl ate` reads it: none
+named means 8000. The port is tested without connecting to it, because a
+proxy contacts its actor on every connection and would wake it. A proxy
 needs a few seconds for that on GKE, and the learner's next command is
 usually a request to that port. After that the page asks
 the runner every two seconds, and after every command, for what each job
@@ -355,7 +358,12 @@ for the pods in `ate-system` and in the workers' namespace. A node or a pod
 that has not been ready for 90 seconds is a problem. Before that it counts
 as starting, and so does a pod in its first 150 seconds, which may still be
 pulling its image or waiting for a node. A pod whose container keeps
-crashing or cannot be started is a problem at once, however young. A pod
+crashing or cannot be started is a problem at once, however young. How often
+a container restarted is not counted: every restart of a node adds one to
+every pod on it. For the same reason every pod on a node that itself came
+up in the last 150 seconds counts as starting, also one that crashes while
+what it needs is not up yet. That is a local cluster whose container was
+started, a laptop that woke, or a node GKE replaced. A pod
 that finished or was evicted is not counted as a running copy of anything.
 When the cluster answers and the question about Substrate's pods fails, the
 look says that it could not read them. It reports neither a healthy cluster
@@ -363,7 +371,7 @@ nor a missing Substrate. A look takes well under a second on a local cluster and
 second or two on GKE, and is reused for 20 seconds. It reads the same things
 on both kinds of cluster. Only two questions are for a local cluster: whether
 Docker runs, and whether the cluster's and the registry's containers do. A
-registry container that is gone is reported too. Only setup brings it back.
+registry container that is gone is reported too.
 
 The page asks for the health every half minute, when it comes back into
 view, and after a `kubectl` or `curl` command fails. What it finds shows up
@@ -382,6 +390,15 @@ pod that has an owner, which starts a new copy, and starts a stopped
 container of a local cluster. It asks first, and warns when a restart can
 end running actors. It never deletes a pod nothing would replace, and it
 never changes a cluster the learner brought: there it only reports.
+
+After Fix the page waits up to five minutes for the cluster to be ready.
+For a restarted pod it gives up after half a minute if a problem is still
+reported. A cluster whose container was started does not answer for a
+minute or more and then starts every pod again, so it gets the whole five
+minutes, and so does any cluster for as long as it does not answer. A
+registry container that is gone cannot be fixed this way: setup creates the
+registry only together with the cluster, so the advice is to delete the
+cluster and set it up again.
 
 ## Moving to a new Substrate release
 

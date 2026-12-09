@@ -1,5 +1,6 @@
 Concepts
 - Egress: an actor has no network access without an egress policy. A policy belongs to one actor. All outbound traffic goes through the egress gateway. For https rules the gateway terminates TLS, so the actor must trust the gateway CA through a trust bundle.
+- With Vertex AI the Secret holds an access token made from the learner's own Google sign-in. It is not limited to Gemini: while it works, about an hour, it can do whatever the learner's account can, and the tutorial renews it every 30 minutes. Whoever can read Secrets in {{SECRET_NAMESPACE}} can use it. Say so when the learner asks what is in the Secret or whether it is safe, and advise a cluster they do not share.
 - Credential injection: an https rule can replace a request header with a value from a Kubernetes Secret, so the credential never enters the actor. The course reaches Gemini either through Vertex AI (header Authorization, prefix "Bearer ", a short-lived access token) or through the Gemini API (header x-goog-api-key, an API key). The lesson text shows which one applies.
 
 Names this chapter uses

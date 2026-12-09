@@ -61,6 +61,8 @@ DEFAULT_CLUSTER = "substrate-tutorial"
 
 _PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 _LOCATION = re.compile(r"^[a-z]+-[a-z]+[0-9]+(-[a-z])?$")
+# A new cluster goes into one zone. A region would put its machines into three zones.
+_ZONE = re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$")
 _CLUSTER = re.compile(r"^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$")
 _CONTEXT = re.compile(r"^[A-Za-z0-9_.:@/-]{1,200}$")
 _REGISTRY = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$")
@@ -200,8 +202,36 @@ def validate(project: str, location: str, cluster: str) -> tuple[str, str, str]:
 def steps(project: str, location: str, cluster: str) -> list[Step]:
     """Creates a GKE cluster and installs Substrate on it. This creates billable resources."""
     project, location, cluster = validate(project.strip(), location.strip(), cluster.strip())
+    if not _ZONE.match(location):
+        raise ValueError(
+            "Choose a zone, such as us-west1-c. In a region, such as us-west1, the cluster gets its machines "
+            "three times over, one set per zone, and costs three times as much."
+        )
     env = _environment(project, location, cluster)
     registry = registry_of(project, location, cluster)
+
+    def check() -> str:
+        # Before anything is recorded or created. The installer does not refuse a cluster that
+        # exists: it installs onto it. The tutorial would then treat that cluster as its own,
+        # and Delete would remove it.
+        settings = Settings.load()
+        ours = (settings.gke_project, settings.gke_location, settings.gke_cluster) == (project, location, cluster)
+        found = _clusters_named(project, cluster)
+        if found and not (ours and found == [location]):
+            raise SetupError(
+                f"A cluster named {cluster} already exists in project {project}, in {', '.join(found)}, and the "
+                "tutorial did not create it. Setting up here would install Substrate onto that cluster, and "
+                "deleting the tutorial's cluster later would delete it. Choose another name."
+            )
+        billing = _billing_enabled(project)
+        if billing is False:
+            raise SetupError(
+                f"Billing is not enabled for project {project}, so Google Cloud will not create a cluster in it. "
+                "Enable billing for the project in the Google Cloud console, then set up again."
+            )
+        resumed = " An earlier setup of this cluster is continued." if found else ""
+        unknown = "" if billing else " Whether billing is enabled could not be read, so that was not checked."
+        return f"No other cluster is named {cluster} in project {project}.{resumed}{unknown}"
 
     def remember() -> str:
         # Saved before anything is created, so the page can offer to delete a setup that stops partway.
@@ -227,6 +257,7 @@ def steps(project: str, location: str, cluster: str) -> list[Step]:
         return f"Images go to {registry}, built for linux/amd64."
 
     return [
+        Step("Check the project and the cluster's name", action=check),
         Step("Remember what is about to be created", action=remember),
         clone_substrate_step(),
         Step("Download the GKE setup tools", action=_fetch_gke_tools),
@@ -363,6 +394,38 @@ def _delete_disks(project: str) -> str:
     if failed:
         raise SetupError("\n".join(lines) + "\nDelete the remaining disks in the Google Cloud console, or try again.")
     return "\n".join(lines) or "No disks to delete."
+
+
+def _clusters_named(project: str, cluster: str) -> list[str]:
+    """The locations in which the project has a cluster of this name. Empty when it has none."""
+    listed = _gcloud(
+        ["container", "clusters", "list", "--project", project, f"--filter=name={cluster}", "--format=value(name,location)"],
+        timeout=120,
+    )
+    if listed.returncode != 0:
+        error = (listed.stderr or listed.stdout).strip()
+        if "SERVICE_DISABLED" in error or "has not been used in project" in error or "is disabled" in error:
+            # A project that never used GKE has no clusters. Setup switches the service on.
+            return []
+        raise SetupError(
+            f"Could not ask Google Cloud whether project {project} already has a cluster named {cluster}:\n{error[-600:]}"
+        )
+    found = []
+    for line in listed.stdout.splitlines():
+        name, _, location = line.partition("\t")
+        # The filter also matches a name that differs only in upper and lower case.
+        if name.strip() == cluster and location.strip():
+            found.append(location.strip())
+    return sorted(found)
+
+
+def _billing_enabled(project: str) -> bool | None:
+    """Whether the project can be billed. None when that could not be read."""
+    described = _gcloud(["billing", "projects", "describe", project, "--format=value(billingEnabled)"], timeout=60)
+    answer = described.stdout.strip().lower()
+    if described.returncode != 0 or answer not in ("true", "false"):
+        return None
+    return answer == "true"
 
 
 def _gcloud(args: list[str], timeout: float) -> subprocess.CompletedProcess:

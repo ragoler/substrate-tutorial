@@ -663,7 +663,22 @@ function plannedCard(item) {
   return card;
 }
 
+// A cluster on GKE costs money for as long as it exists, also on the days the tutorial is not
+// open. The map, which is the first thing on screen every time, says so until it is deleted.
+function renderBillingReminder() {
+  const cluster = state.cluster || {};
+  let text = "";
+  if (cluster.mode === "gke") {
+    text = `Your GKE cluster ${cluster.gke_cluster} exists and is billed to you until you delete it, also while you are not using the tutorial.`;
+  } else if (!cluster.mode && cluster.gke_cluster) {
+    text = `A GKE setup that did not finish may have left the cluster ${cluster.gke_cluster} and its storage behind. They are billed to you until you delete them.`;
+  }
+  $("map-billing").hidden = !text;
+  $("map-billing-text").textContent = text;
+}
+
 function renderMap() {
+  renderBillingReminder();
   const next = chapterToContinue();
   const banner = $("map-continue");
   banner.hidden = false;
@@ -1694,6 +1709,7 @@ for (const button of document.querySelectorAll(".next-button")) button.addEventL
 $("map-button").addEventListener("click", showMap);
 $("step-select").addEventListener("change", (event) => goToStep(event.target.value));
 $("cluster-badge").addEventListener("click", openSetup);
+$("map-billing-open").addEventListener("click", openSetup);
 $("settings-button").addEventListener("click", openSettings);
 $("settings-save").addEventListener("click", saveSettings);
 $("set-forget-key").addEventListener("click", forgetGeminiKey);

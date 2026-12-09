@@ -131,7 +131,7 @@ def test_teardown_of_a_cluster_from_before_keeps_the_repository_that_clusters_sh
 def test_a_new_gke_setup_forgets_the_registry_of_the_cluster_before(monkeypatch):
     """A setup that stops partway must not leave the earlier cluster's registry looking like this one's."""
     Settings(cluster="gke", registry=f"us-west1-docker.pkg.dev/{PROJECT}/{gke.SHARED_REPOSITORY}", agent_port=9001).save()
-    gke.steps(PROJECT, "us-west1-c", "cluster-b")[0].action()
+    next(step for step in gke.steps(PROJECT, "us-west1-c", "cluster-b") if step.title.startswith("Remember")).action()
     saved = Settings.load()
     assert saved.cluster == "" and saved.registry == "" and saved.gke_cluster == "cluster-b"
     assert saved.agent_port == 9001
@@ -464,3 +464,87 @@ def test_the_last_bytes_of_a_commands_output_are_shown_even_when_they_end_mid_ch
     events = _run([Step("prints", argv=[sys.executable, "-c", cut_short])])
     assert events[-1] == {"type": "done", "ok": True}
     assert "café ok �" in _output(events)
+
+
+# Before a GKE setup creates anything ---------------------------------------------------
+
+
+def _google(monkeypatch, clusters="", billing="True", list_error=""):
+    """Stands in for gcloud. `clusters` is what `clusters list` prints: one "name<TAB>location" per line."""
+    asked = []
+
+    def fake(args, timeout):
+        asked.append(args)
+        if args[:3] == ["container", "clusters", "list"]:
+            return _done(["gcloud", *args], 1 if list_error else 0, clusters, list_error)
+        if args[:3] == ["billing", "projects", "describe"]:
+            return _done(["gcloud", *args], 0 if billing else 1, billing, "" if billing else "permission denied")
+        raise AssertionError(f"unexpected gcloud call: {args}")
+
+    monkeypatch.setattr(gke, "_gcloud", fake)
+    return asked
+
+
+def _first(project="my-project-123", location="us-west1-c", cluster="substrate-tutorial"):
+    step = gke.steps(project, location, cluster)[0]
+    assert step.title == "Check the project and the cluster's name"
+    return step.action
+
+
+def test_gke_setup_refuses_a_cluster_that_already_exists_and_is_not_the_tutorials(monkeypatch):
+    """The installer installs onto a cluster that exists, and Delete would later remove it."""
+    _google(monkeypatch, clusters="substrate-tutorial\tus-west1-c\n")
+    with pytest.raises(SetupError, match="already exists in project my-project-123, in us-west1-c"):
+        _first()()
+    # Nothing was recorded, so the page offers no Delete for that cluster.
+    assert Settings.load().gke_cluster == ""
+    # The same name in another location is refused too, also when the tutorial has one of that name here.
+    Settings(gke_project="my-project-123", gke_location="us-west1-c", gke_cluster="substrate-tutorial").save()
+    _google(monkeypatch, clusters="substrate-tutorial\tus-east1-b\n")
+    with pytest.raises(SetupError, match="in us-east1-b"):
+        _first()()
+
+
+def test_gke_setup_goes_on_with_a_free_name_and_with_its_own_unfinished_cluster(monkeypatch):
+    asked = _google(monkeypatch)
+    assert "No other cluster is named substrate-tutorial" in _first()()
+    assert ["--project", "my-project-123"] == asked[0][3:5] and "--filter=name=substrate-tutorial" in asked[0]
+    # A name that only looks alike is another cluster.
+    _google(monkeypatch, clusters="substrate-tutorial-2\tus-west1-c\nSubstrate-Tutorial\tus-west1-c\n")
+    assert "No other cluster" in _first()()
+    # A setup of the tutorial's own that stopped partway recorded the cluster, and may be continued.
+    Settings(gke_project="my-project-123", gke_location="us-west1-c", gke_cluster="substrate-tutorial").save()
+    _google(monkeypatch, clusters="substrate-tutorial\tus-west1-c\n")
+    assert "is continued" in _first()()
+
+
+def test_the_check_comes_before_anything_is_recorded_or_created():
+    titles = [step.title for step in gke.steps("my-project-123", "us-west1-c", "substrate-tutorial")]
+    assert titles.index("Check the project and the cluster's name") == 0
+    assert titles.index("Remember what is about to be created") == 1
+
+
+def test_gke_setup_refuses_a_project_without_billing_and_goes_on_when_it_cannot_tell(monkeypatch):
+    _google(monkeypatch, billing="False")
+    with pytest.raises(SetupError, match="Billing is not enabled"):
+        _first()()
+    _google(monkeypatch, billing="")
+    assert "could not be read" in _first()()
+
+
+def test_a_project_that_never_used_gke_has_no_clusters_and_other_failures_stop_the_setup(monkeypatch):
+    _google(monkeypatch, list_error="ERROR: Kubernetes Engine API has not been used in project my-project-123 before or it is disabled. SERVICE_DISABLED")
+    assert "No other cluster" in _first()()
+    _google(monkeypatch, list_error="ERROR: (gcloud.container.clusters.list) You do not have permission")
+    with pytest.raises(SetupError, match="Could not ask Google Cloud"):
+        _first()()
+
+
+def test_a_new_gke_cluster_goes_into_a_zone_and_an_older_one_in_a_region_can_still_be_deleted():
+    with pytest.raises(ValueError, match="Choose a zone"):
+        gke.steps("my-project-123", "us-west1", "substrate-tutorial")
+    with pytest.raises(ValueError, match="Choose a zone"):
+        gke.steps("my-project-123", "europe-west12", "substrate-tutorial")
+    assert gke.steps("my-project-123", "europe-west12-a", "substrate-tutorial")
+    # Teardown takes the location that was saved, whatever it is.
+    assert gke.teardown_steps("my-project-123", "us-west1", "substrate-tutorial")

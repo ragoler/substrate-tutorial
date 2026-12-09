@@ -234,6 +234,11 @@ Secret in place, never deleting it, so the actor is never without a
 credential. The last step of "A real model" explains this, which is also a
 demonstration of why the credential lives outside the actor.
 
+That token is made from the learner's own sign-in, with the scope for all of
+Google Cloud, so it can do whatever the learner can. Whoever can read the
+Secret can use it for as long as it works. The lesson and the README say so
+and advise a cluster that is not shared.
+
 ## The console
 
 The console is not a shell. Each line is split into arguments and started
@@ -324,7 +329,13 @@ a disk that is attached to a machine.
   cluster, and only then runs `ate-setup deploy ate-system` with the
   release's published images, so nothing is built. The order matters: the
   tutorial's kubeconfig can still point at a cluster from before.
-- **GKE** runs `setup-gcp bootstrap` from a pinned commit of
+- **GKE** first asks Google Cloud whether the project already has a cluster
+  of the chosen name, and whether the project can be billed. It refuses a
+  name that is taken unless its own earlier setup recorded that very
+  cluster, because the installer installs onto a cluster that exists, and
+  deleting the tutorial's cluster would then delete it. It accepts a zone
+  only: in a region the cluster's machines come three times over. Then it
+  runs `setup-gcp bootstrap` from a pinned commit of
   [ai-on-gke/substrate-gke](https://github.com/ai-on-gke/substrate-gke), then
   the same `ate-setup` command. The official GKE installer is an interactive
   terminal program. These are the two commands it runs underneath.

@@ -39,6 +39,13 @@ kubectl create secret generic {{SECRET_NAME}} -n {{SECRET_NAMESPACE}} --from-fil
 The file holds an access token the tutorial fetched just now with your
 gcloud credentials. A token like this stops working after about an hour.
 The tutorial renews it for you, as the end of this step explains.
+
+Know what you are storing. This token is not limited to Gemini. While it
+works, it can do in Google Cloud whatever your own account can do. Anyone
+who can read Secrets in the `{{SECRET_NAMESPACE}}` namespace of this cluster
+can copy it and act as you. On a cluster on your own machine that is only
+you. On a cluster that other people can reach, it is all of them, so do
+this step only on a cluster you do not share.
 {{/if}}
 
 ## 2. Your atespace may use it

@@ -49,6 +49,7 @@ limitations under the License.
       <h1>Course map</h1>
       <p class="map-intro">Each chapter is a short set of steps on one theme. Do them in order, or open the one you need.</p>
       <p id="map-notice" class="map-notice" hidden></p>
+      <p id="map-billing" class="map-billing" hidden><span id="map-billing-text"></span> <button id="map-billing-open" class="link" type="button">Open the cluster dialog</button></p>
       <div id="map-continue" class="map-continue" hidden>
         <div>
           <div class="label" id="map-continue-label"></div>
@@ -139,13 +140,13 @@ limitations under the License.
       <label>Google Cloud project ID <input id="gke-project" placeholder="my-project-123"></label>
       <label>Zone <input id="gke-location" placeholder="us-west1-c"></label>
       <label>Cluster name <input id="gke-cluster" placeholder="substrate-tutorial"></label>
-      <p class="warning">This creates a GKE cluster with two c3-standard-4 nodes, storage buckets, and an image repository. They cost money until you delete them. It also adds the repository to your Docker configuration, so Docker can push to it.</p>
+      <p class="warning">This creates, in your project: a GKE cluster with two c3-standard-4 machines, a 500 GB disk for Substrate's database, two storage buckets, and an image repository. All of it is billed to you for as long as it exists, also while you are not using the tutorial. Delete it from this dialog when you are done. <a href="https://cloud.google.com/products/calculator" target="_blank" rel="noopener noreferrer">Google's calculator</a> says what it costs. Your project needs billing switched on, and your account needs the Owner role in it or an equal set of permissions. Setup also adds the repository to your Docker configuration, so Docker can push to it.</p>
     </div>
     <div class="setup-fields" id="setup-fields-existing" hidden>
       <label>kubectl context <input id="existing-context" placeholder="my-cluster-context"></label>
       <label>Image registry the cluster can pull from <input id="existing-registry" placeholder="us-docker.pkg.dev/my-project/my-repo"></label>
       <label>Node platform <select id="existing-platform"><option>linux/amd64</option><option>linux/arm64</option></select></label>
-      <p class="warning">The cluster's ingress router must allow the client <code>spiffe://cluster.local/ns/ate-system/sa/atenet-client</code>, and it needs the Kubernetes Secrets credential provider.</p>
+      <p class="warning">Use a cluster made for trying things out, not one that others depend on. The course creates an atespace, two namespaces, and a Secret with your model credential on it, and the console runs your commands against it. The tutorial never deletes anything on a cluster you bring, so what the course created stays until you remove it. The cluster's ingress router must allow the client <code>spiffe://cluster.local/ns/ate-system/sa/atenet-client</code>, and it needs the Kubernetes Secrets credential provider.</p>
     </div>
     <ul class="preflight" id="preflight"></ul>
     <pre class="setup-log" id="setup-log" hidden></pre>

@@ -43,14 +43,17 @@ what they are and how the course will follow Substrate releases.
 
 ## Start
 
-You need:
+You need macOS or Linux. Windows has not been tried. WSL2 is the place to
+try it.
 
 - Python 3.11 or later
 - [Docker](https://docs.docker.com/get-docker/), with at least 4 GB of memory
   and `docker buildx`. Docker Desktop includes it. On Linux it is the
   package `docker-buildx-plugin`.
 - [`kubectl`](https://kubernetes.io/docs/tasks/tools/)
-- [Go](https://go.dev/doc/install), which builds Substrate's installer and CLI
+- [Go](https://go.dev/doc/install), which builds Substrate's installer and
+  CLI. They ask for a newer Go than you may have, and Go downloads that
+  version by itself unless you switched this off with `GOTOOLCHAIN=local`.
 - `git`
 
 ```sh
@@ -72,9 +75,24 @@ help you get a cluster:
 |---|---|---|
 | On this machine | Creates a [kind](https://kind.sigs.k8s.io/) cluster inside Docker and installs Substrate from its release images. About five minutes. | Free |
 | A new GKE cluster | Creates a cluster, storage, and an image repository in your Google Cloud project, and installs Substrate. About ten minutes. Also needs `gcloud` and `gke-gcloud-auth-plugin`. | Billed to you until you delete it |
-| A cluster I already have | Uses one of your kubectl contexts. The cluster must already run Substrate. | Yours |
+| A cluster I already have | Uses one of your kubectl contexts. The cluster must already run Substrate. Use one made for trying things out. | Yours |
 
 The tutorial keeps its own kubeconfig. It never changes yours.
+
+A GKE cluster is real money. Setup creates two c3-standard-4 machines, a
+500 GB disk for Substrate's database, two storage buckets, and an image
+repository, all in one zone. They are billed for as long as they exist, also
+on days you do not open the tutorial, and the course map reminds you of that
+every time. [Google's calculator](https://cloud.google.com/products/calculator)
+says what they cost. Before you start:
+
+- The project needs billing switched on. Setup checks this first.
+- Your account needs the Owner role in the project, or an equal set of
+  permissions: setup creates a cluster, buckets, a repository, service
+  accounts, and permissions for them.
+- Choose a name no cluster in the project has. Setup refuses a name that is
+  taken, because it would otherwise install onto that cluster, and deleting
+  the tutorial's cluster would later delete it.
 
 The tutorial also watches the cluster. If one of Substrate's own parts stops
 working, for example after your laptop slept for a few days, the cluster's
@@ -123,7 +141,11 @@ it, and you choose one under **Settings** or in a `.env` file:
 - **Vertex AI, with your Google Cloud credentials.** No key to create. Sign
   in once with `gcloud auth application-default login` and name your project.
   The access tokens this uses last an hour. The tutorial renews them for
-  you, also the one your agent uses on the cluster.
+  you, also the one your agent uses on the cluster. That one is stored on
+  the cluster in a Secret, and it is not limited to Gemini: while it works,
+  it can do whatever your account can do in Google Cloud. Anyone who can
+  read Secrets on the cluster can use it, so do the model chapters on a
+  cluster you do not share.
 - **A Gemini API key** from
   [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 
